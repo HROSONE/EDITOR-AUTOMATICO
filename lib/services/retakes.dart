@@ -57,7 +57,7 @@ class Retake {
 
 /// Um lugar em que o som recomeça igual a pouco antes. Falta conferir o texto.
 class Restart {
-  const Restart({required this.first, required this.start, required this.again, this.cost = 1});
+  const Restart({required this.first, required this.start, this.cost = 1});
 
   /// A fala da primeira vez, sem a pausa do fim.
   final TimeRange first;
@@ -65,12 +65,8 @@ class Restart {
   /// Quando a pessoa recomeça.
   final Duration start;
 
-  /// O começo da segunda vez, o bastante para comparar.
-  final TimeRange again;
-
   /// O quanto o som das duas vezes difere, como em [SoundPrint.find].
   final double cost;
-  Duration get pause => start - first.end;
 }
 
 const _frame = Duration(milliseconds: 10);
@@ -78,9 +74,9 @@ int _at(Duration time) => time.inMilliseconds ~/ 10;
 
 /// Procura pelo som os lugares em que alguém parou e recomeçou a frase.
 ///
-/// O Whisper, quando ouve a gravação inteira, costuma engolir a tentativa que deu
-/// errado e escrever a frase uma vez só. Por isso o texto dele sozinho não basta:
-/// o som diz onde pode haver repetição, e aí cada vez é transcrita separada.
+/// O Whisper, quando ouve as duas vezes juntas, costuma engolir a que deu errado e
+/// escrever a frase uma vez só. O som diz onde separar uma da outra. Quem decide se
+/// foi repetição é o texto, em [findRetakes].
 List<Restart> findRestarts(Float32List samples, List<TimeRange> speech) {
   if (speech.isEmpty) return const [];
   final voiced = <int>[
@@ -145,19 +141,11 @@ List<Restart> findRestarts(Float32List samples, List<TimeRange> speech) {
   }
 
   final result = <Restart>[];
-  for (final (i, item) in found.indexed) {
+  for (final item in found) {
     final take = between(item.from, item.start);
     if (take.length < 12) continue;
-    // A segunda vez para onde a terceira começa, senão o Whisper junta as duas.
-    var stop = item.start + (take.length * 1.6).round() + 150;
-    if (i + 1 < found.length && found[i + 1].start < stop && found[i + 1].from < stop) stop = found[i + 1].start;
-    final again = between(item.start, stop);
-    result.add(Restart(
-      cost: item.cost,
-      first: TimeRange(_frame * item.from, _frame * (take.last + 1)),
-      start: _frame * item.start,
-      again: TimeRange(_frame * item.start, _frame * (again.last + 1)),
-    ));
+    result.add(Restart(first: TimeRange(_frame * item.from, _frame * (take.last + 1)), start: _frame * item.start,
+      cost: item.cost));
   }
   return result;
 }
@@ -198,58 +186,265 @@ int _lowerBound(List<int> sorted, int value) {
   return low;
 }
 
-enum RetakeVerdict { no, doubt, sure }
-
-/// Decide pelo texto se [first] foi uma tentativa de dizer o que está em [again].
+/// Procura no texto as frases que a pessoa começou de novo. [hints] são os
+/// lugares em que o som também se repete.
 ///
-/// Certeza só quando tudo que foi dito na primeira vez aparece de novo, na mesma
-/// ordem, no começo da segunda. "Muito, muito" e uma frase curta repetida logo em
-/// seguida costumam ser de propósito.
-RetakeVerdict judgeRetake(List<String> first, List<String> again, {required Duration pause}) {
-  final a = [for (final word in first) _spoken(word)]..removeWhere((word) => word.isEmpty);
-  final kept = [for (final word in again) if (_spoken(word).isNotEmpty) word];
-  final b = [for (final word in kept) _spoken(word)];
-  if (a.length < 2 || b.isEmpty) return RetakeVerdict.no;
+/// Vai do fim para o começo: o que vem depois já está limpo quando uma tentativa é
+/// comparada com ele. Assim três tentativas seguidas saem uma por uma, e voltar
+/// duas frases atrás também aparece.
+List<Retake> findRetakes(List<CaptionWord> words, List<TimeRange> speech, {List<Restart> hints = const []}) {
+  final said = [for (final word in words) if (plainWord(word.text).isNotEmpty) word];
+  final spoken = [for (final word in said) _spoken(word.text)];
+  final silence = [
+    for (final (i, word) in said.indexed) i == 0 ? const Duration(days: 1) : _silence(said[i - 1], word, speech),
+  ];
+  // Onde uma frase pode começar: 3 depois de uma pausa, 2 depois de um ponto, 1
+  // depois de uma vírgula ou numa palavrinha com maiúscula.
+  final edges = [
+    for (final (i, word) in said.indexed)
+      if (silence[i] >= _stop) 3
+      else if (endsSentence(said[i - 1].text)) 2
+      else if (_endsClause(said[i - 1].text) ||
+          _small(spoken[i]) && RegExp(r'^["“(]*\p{Lu}', unicode: true).hasMatch(word.text)) 1
+      else 0,
+  ];
+  /// O quanto o som das duas vezes difere, ou nada se ele não se repete ali.
+  double? sound(int from, int end) {
+    bool near(Duration a, Duration b) => (a - b).abs() <= const Duration(milliseconds: 250);
+    final first = _startOf(said[from], speech), again = _startOf(said[end], speech);
+    final costs = [for (final hint in hints) if (near(hint.first.start, first) && near(hint.start, again)) hint.cost];
+    return costs.isEmpty ? null : costs.reduce(min);
+  }
 
-  // Quantas palavras da primeira aparecem em ordem na segunda.
-  bool alike(int i, int j) => _alike(a[i], b[j], broken: i == a.length - 1);
-  final reach = min(b.length, a.length + 3);
-  final table = List.generate(a.length + 1, (_) => List.filled(reach + 1, 0));
-  for (var i = a.length - 1; i >= 0; i--) {
-    for (var j = reach - 1; j >= 0; j--) {
-      table[i][j] = max(alike(i, j) ? table[i + 1][j + 1] + 1 : 0, max(table[i + 1][j], table[i][j + 1]));
+  final gone = List.filled(said.length, false);
+  final result = <Retake>[];
+  // Primeiro só o que começa e recomeça numa frase nova. Depois o resto.
+  for (final edge in const [2, 0]) {
+    final left = [for (var i = 0; i < said.length; i++) if (!gone[i]) i];
+    // O que fica depois de [end].
+    final kept = <int>[];
+    var end = left.length;
+    while (end > 1) {
+      kept.insert(0, left[--end]);
+      while (end > 0) {
+        final start = kept.first;
+        if (edges[start] < edge) break;
+        var sentence = 1;
+        while (sentence < kept.length && !_endsClause(said[kept[sentence - 1]].text) &&
+            silence[kept[sentence]] < const Duration(milliseconds: 600)) {
+          sentence++;
+        }
+        final again = [for (final i in kept.take(90)) spoken[i]];
+        // A tentativa logo depois desta, se já saiu: a primeira vez pode parecer
+        // mais com ela do que com o que ficou.
+        final next = left[end - 1] + 1;
+        final failed = [for (var i = next; i < start; i++) spoken[i]];
+        ({int from, double score, bool sure})? best;
+        for (var from = end - 1; from >= 0 && end - from <= 60; from--) {
+          final first = left[from];
+          if (edges[first] < edge) continue;
+          final tried = [for (var i = from; i < end; i++) spoken[left[i]]];
+          ({double score, bool sure})? against(List<String> again, int start, {bool chain = false}) => matchTake(tried, again, chain: chain,
+            sentence: sentence, pause: silence[start], ended: _finished(said[left[end - 1]].text),
+            opens: edges[first] > 0 && edges[start] > 0, sound: sound(first, start),
+            fresh: first == 0 || _endsClause(said[first - 1].text) || silence[first] >= const Duration(milliseconds: 400));
+          final match = against(again, start) ?? (failed.isEmpty ? null : against([...failed, ...again], next, chain: true));
+          if (match != null && (best == null || match.score > best.score)) {
+            best = (from: from, score: match.score, sure: match.sure);
+          }
+        }
+        if (best == null) break;
+        final from = left[best.from];
+        final take = [for (var i = from; i < start; i++) said[i]];
+        final range = TimeRange(_startOf(take.first, speech), _startOf(said[start], speech));
+        for (var i = from; i < start; i++) {
+          gone[i] = true;
+        }
+        result
+          ..removeWhere((other) => other.range.start >= range.start && other.range.end <= range.end)
+          ..add(Retake(range: range,
+            cues: [for (final phrase in groupPhrases(take)) SubtitleCueData.fromWords(phrase)],
+            again: [for (final i in kept.take(take.length + 3)) said[i].text].join(' '),
+            sure: best.sure, removed: true));
+        end = best.from;
+      }
     }
   }
-  final matched = table[0][0];
-  if (matched < 2) return RetakeVerdict.no;
-
-  final straight = a.length <= b.length && [for (var i = 0; i < a.length; i++) i].every((i) => alike(i, i));
-  if (straight) {
-    final broken = a.last != b[a.length - 1] && b[a.length - 1].startsWith(a.last);
-    if (a.length < 3) {
-      return broken && pause >= const Duration(milliseconds: 200) ? RetakeVerdict.sure : RetakeVerdict.doubt;
-    }
-    // Uma frase curta dita inteira duas vezes, quase sem pausa, é ênfase.
-    final whole = !broken && (a.length == b.length || endsSentence(kept[a.length - 1]));
-    if (whole && a.length <= 5 && pause < const Duration(milliseconds: 600)) return RetakeVerdict.doubt;
-    return RetakeVerdict.sure;
-  }
-  if (!alike(0, 0)) return RetakeVerdict.no;
-  if (a.length >= 6 && matched >= a.length - 1) return RetakeVerdict.sure;
-  final share = matched / a.length;
-  final reachesEnd = [for (var j = 0; j < reach; j++) j].any((j) => alike(a.length - 1, j));
-  return share >= 0.6 || (reachesEnd && share >= 0.4) ? RetakeVerdict.doubt : RetakeVerdict.no;
+  return result..sort((a, b) => a.range.start.compareTo(b.range.start));
 }
+
+/// "sete." acabou, "sete..." ficou no meio.
+bool _finished(String word) => endsSentence(word) && !RegExp(r'(\.\.|…)["”’)]*$').hasMatch(word);
+bool _endsClause(String word) => RegExp(r'[.!?…,;:]["”’)]*$').hasMatch(word);
+const _stop = Duration(milliseconds: 150);
+
+/// O silêncio entre duas palavras seguidas.
+Duration _silence(CaptionWord a, CaptionWord b, List<TimeRange> speech) {
+  var silence = b.start - a.end;
+  for (final range in speech) {
+    final start = range.start > a.end ? range.start : a.end, end = range.end < b.start ? range.end : b.start;
+    if (end > start) silence -= end - start;
+  }
+  return silence.isNegative ? Duration.zero : silence;
+}
+
+/// O começo da fala em que a palavra abre, ou o dela mesma.
+Duration _startOf(CaptionWord word, List<TimeRange> speech) {
+  for (final range in speech) {
+    if ((range.start - word.start).abs() <= const Duration(milliseconds: 120)) return range.start;
+  }
+  return word.start;
+}
+
+/// Decide pelo texto se [first] foi uma tentativa de dizer o que começa em [again].
+///
+/// Quem erra diz de novo a mesma coisa, às vezes com outras palavras, e o que
+/// ficou da primeira vez não faz falta. Quem repete de propósito muda o final:
+/// "Ele não tinha luz. Ele não tinha comida."
+///
+/// [sentence] é quantas palavras vão de [again] até a primeira vírgula ou pausa, e
+/// [pause] é o silêncio antes dela. [ended] diz se [first] acaba com ponto, [opens]
+/// se as duas estão num começo, [fresh] se antes de [first] a frase tinha acabado
+/// e [sound] o quanto o som difere, se ele também se repete. [chain] diz que [again]
+/// já é uma tentativa que saiu.
+({double score, bool sure})? matchTake(List<String> first, List<String> again, {
+  required int sentence, required Duration pause, bool ended = false, bool opens = true, bool fresh = true,
+  double? sound, bool chain = false}) {
+  if (first.isEmpty || again.isEmpty) return null;
+  final n = first.length;
+  final hinted = sound != null;
+  // Quanto uma palavra vale por outra: "seguindo" e "seguiam" são quase a mesma.
+  double alike(int i, int j) => _alike(first[i], again[j], broken: i == n - 1) ? 1
+      : _sameRoot(first[i], again[j]) ? 0.7 : 0;
+  int run(int i, int j) {
+    var count = 0;
+    while (count + i < n && count + j < again.length && alike(count + i, count + j) == 1) {
+      count++;
+    }
+    return count;
+  }
+
+  final straight = run(0, 0);
+  if (n == 1) {
+    // "Muito, muito" é de propósito, "ele... ele" não.
+    if (!opens || !fresh || straight == 0 || first[0] != again[0]) return null;
+    final alone = _joining.contains(first[0]) ? _stop : const Duration(milliseconds: 500);
+    return pause >= alone && (sentence > 1 || _joining.contains(first[0])) ? (score: 0.5, sure: false) : null;
+  }
+  if (straight == n) {
+    // No meio de uma frase, ou curtinha e sem pausa, pode ser ênfase: "mais que um
+    // carro. Mais que um carro!"
+    if ((!opens || !fresh) && (n < 3 || n == sentence)) return null;
+    if (n <= 5 && n == sentence && pause < const Duration(milliseconds: 350)) return null;
+    return (score: n + 0.5, sure: n > 2);
+  }
+  if (!opens) return null;
+  // Curtinha e sozinha, ela às vezes é mal entendida: "É o final", "No final".
+  if (sound != null && sound < 0.7 && n <= 3 && [for (var j = 0; j < min(n, again.length); j++) j].any((j) => alike(n - 1, j) == 1)) {
+    return (score: 1, sure: false);
+  }
+  // As duas vezes começam iguais, fora uma palavrinha.
+  var begins = straight;
+  if (straight == 0 && n >= 4 && again.length > 1) {
+    if (_small(again[0])) begins = max(begins, run(0, 1));
+    if (_small(first[0])) begins = max(begins, run(1, 0));
+  }
+  if (begins == 0 && !hinted) return null;
+
+  double weight(int i) => _small(first[i]) ? 0.5 : 1;
+  final reach = min(again.length, n + n ~/ 2 + 3);
+  // O melhor jeito de achar, em ordem, as palavras da primeira na segunda.
+  final table = List.generate(n + 1, (_) => List.filled(reach + 1, 0.0));
+  for (var i = n - 1; i >= 0; i--) {
+    for (var j = reach - 1; j >= 0; j--) {
+      table[i][j] = max(alike(i, j) > 0 ? table[i + 1][j + 1] + weight(i) * alike(i, j) : 0,
+        max(table[i + 1][j], table[i][j + 1]));
+    }
+  }
+  final found = List.filled(n, false);
+  var reached = 0;
+  for (var i = 0, j = 0; i < n && j < reach;) {
+    if (alike(i, j) > 0 && table[i][j] == table[i + 1][j + 1] + weight(i) * alike(i, j)) {
+      found[i++] = true;
+      reached = ++j;
+    } else if (table[i][j] == table[i][j + 1]) {
+      j++;
+    } else {
+      i++;
+    }
+  }
+  // "A primeira porta... A segunda porta": uma lista, não um erro.
+  final order = first.where(_ordinals.contains).toSet(), other = again.take(reached).where(_ordinals.contains).toSet();
+  if (order.isNotEmpty && other.isNotEmpty && order.intersection(other).isEmpty) return null;
+  // O mesmo som, que o Whisper entendeu de dois jeitos. Só quem lê a frase de novo
+  // chega tão perto: duas frases com o mesmo começo ficam longe disto.
+  if (sound != null && sound < 0.5 && straight > 0 && n > 2) return (score: 1, sure: false);
+
+  var total = 0.0;
+  for (var i = 0; i < n; i++) {
+    total += weight(i);
+  }
+  final matched = table[0][0], share = matched / total;
+  // Sem o mesmo começo, uma palavra em comum é só o assunto que continua.
+  if (matched < (begins == 0 ? 2 : 1.5)) return null;
+  final take = (score: matched - 0.8 * (total - matched), sure: share >= 0.8);
+  // Onde a primeira vez parou: "e subiu para o" ficou no meio.
+  var last = n - 1;
+  while (last > 0 && !found[last] && _small(first[last])) {
+    last--;
+  }
+  if (found[last] && share >= (hinted && !ended ? 0.5 : hinted || begins >= 2 ? 0.55 : matched >= 5 ? 0.62 : 0.7)) return take;
+  if (begins >= 4 && share >= 0.6) return take;
+  // Quem acabou de errar costuma errar de novo.
+  if (chain && hinted && begins >= 2 && share >= 0.5) return take;
+  if (!hinted && pause < _stop || share < 0.55) return null;
+  if (last < n - 1 || !ended) return take;
+  // Acabou diferente. Se a segunda é bem mais comprida, a primeira ficou no meio.
+  if ((hinted && pause >= const Duration(milliseconds: 350) || begins >= 3 && share >= 0.6) && sentence >= n * 1.5) return take;
+  return n >= 6 && share >= 0.8 ? take : null;
+}
+
+/// Uma palavrinha como "ele", "que" ou "não", que nunca é um nome.
+bool isSmallWord(String word) => _joining.contains(_spoken(word)) || _little.contains(_spoken(word));
+
+bool _small(String word) => word.length <= 2 || _joining.contains(word) || _little.contains(word);
+
+bool _sameRoot(String a, String b) {
+  final shortest = min(a.length, b.length);
+  if (shortest < 5) return false;
+  var same = 0;
+  while (same < shortest && a[same] == b[same]) {
+    same++;
+  }
+  return same >= max(3, (shortest * 0.6).ceil());
+}
+
+final _ordinals = {
+  for (final root in ['primeir', 'segund', 'terceir', 'quart', 'quint', 'sext', 'setim', 'oitav', 'non', 'decim', 'ultim'])
+    ...['${root}o', '${root}a'],
+};
+
+/// Ninguém repete uma destas sozinha de propósito.
+const _joining = {
+  'a', 'o', 'e', 'as', 'os', 'um', 'uma', 'de', 'do', 'da', 'em', 'no', 'na', 'ele', 'ela', 'eles', 'elas', 'eu',
+  'que', 'mas', 'para', 'pra', 'com', 'por', 'quando', 'se', 'so', 'entao', 'ai', 'isso', 'esse', 'essa', 'foi',
+};
+const _little = {
+  'dos', 'das', 'nos', 'nas', 'uns', 'umas', 'era', 'sao', 'esta', 'ta', 'nao', 'num', 'numa', 'seu', 'sua',
+  'dele', 'dela', 'ao', 'mais', 'como', 'pelo', 'pela', 'tinha', 'estava', 'estavam', 'muito', 'este',
+};
 
 /// O Whisper escreve o mesmo número ora "7", ora "sete".
 String _spoken(String word) {
-  final plain = plainWord(word);
+  final plain = plainWord(word).split('').map((letter) => _plain[letter] ?? letter).join();
   final number = int.tryParse(plain);
   return number != null && number >= 0 && number < _numbers.length ? _numbers[number] : plain;
 }
 
+const _plain = {'á': 'a', 'à': 'a', 'â': 'a', 'ã': 'a', 'é': 'e', 'ê': 'e', 'í': 'i', 'ó': 'o', 'ô': 'o', 'õ': 'o', 'ú': 'u'};
+
 const _numbers = [
-  'zero', 'um', 'dois', 'três', 'quatro', 'cinco', 'seis', 'sete', 'oito', 'nove', 'dez', 'onze', 'doze',
+  'zero', 'um', 'dois', 'tres', 'quatro', 'cinco', 'seis', 'sete', 'oito', 'nove', 'dez', 'onze', 'doze',
   'treze', 'quatorze', 'quinze', 'dezesseis', 'dezessete', 'dezoito', 'dezenove', 'vinte',
 ];
 
@@ -258,6 +453,8 @@ const _numbers = [
 bool _alike(String a, String b, {required bool broken}) {
   if (a == b) return true;
   if (broken && a.length >= 2 && b.startsWith(a)) return true;
+  // "lê" e "leu".
+  if (a.length >= 2 && b.length >= 2 && (a.length - b.length).abs() == 1 && (a.startsWith(b) || b.startsWith(a))) return true;
   final longest = max(a.length, b.length);
   if (longest < 4) return false;
   return _edits(a, b) <= (longest >= 8 ? 2 : 1);
@@ -273,24 +470,6 @@ int _edits(String a, String b) {
     row = next;
   }
   return row.last;
-}
-
-/// Junta os lugares em que o som recomeça com o que foi ouvido em cada um, e fica
-/// com os que o texto confirma. As horas de [heard] são as da gravação.
-List<Retake> retakesFrom(List<Restart> restarts, Map<TimeRange, List<RecognizedCue>> heard) {
-  final result = <Retake>[];
-  for (final restart in restarts) {
-    final range = TimeRange(restart.first.start, restart.start);
-    if (result.isNotEmpty && range.start < result.last.range.end) continue;
-    final first = planSpeech([restart.first], heard[restart.first] ?? const []).cues;
-    final again = [for (final cue in heard[restart.again] ?? const <RecognizedCue>[]) cue.text].join(' ');
-    final verdict = judgeRetake(
-      splitWords([for (final cue in first) cue.text].join(' ')), splitWords(again), pause: restart.pause);
-    if (verdict == RetakeVerdict.no) continue;
-    // Na dúvida também sai: ela fica na lista e volta com um toque.
-    result.add(Retake(range: range, cues: first, again: again, sure: verdict == RetakeVerdict.sure, removed: true));
-  }
-  return result;
 }
 
 /// As legendas do vídeo: as do texto principal mais as das repetições que ficam.
