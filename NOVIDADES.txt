@@ -1,1 +1,1 @@
-Bem mais rápido para achar as frases repetidas e transcrever. E agora ele tira todas as repetidas, até as que ficavam na dúvida. Você ainda pode manter com um toque.
+Agora ele acha bem mais frases repetidas, mesmo quando você troca palavras ou recomeça sem parar. E transcreve mais rápido.
