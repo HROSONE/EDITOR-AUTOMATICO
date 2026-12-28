@@ -85,12 +85,12 @@ def video():
     wait(r'\d+ legendas', 1200, err); new = project()
     assert new['timeline'] == old['timeline'], (new['timeline'], old['timeline'])
     key = 'cues' if 'cues' in old else next(k for k in old if 'cue' in k.lower() or 'legend' in k.lower())
-    texts = lambda p: [w['text'] for c in p[key] for w in (c.get('words') or [c])]
+    texts = lambda p: [w.get('t') or w['text'] for c in p[key] for w in (c.get('words') or [c])]
     print('antes:', ' '.join(texts(old))); print('agora:', ' '.join(texts(new)))
     clean = lambda p: [re.sub(r'\W', '', w.lower()) for w in texts(p)]
     assert clean(new) == clean(old), 'as palavras mudaram'
     print(json.dumps(new[key][0], ensure_ascii=False))
-    time_of = lambda p: [next(v for k, v in w.items() if k.lower().startswith('start')) for c in p[key] for w in (c.get('words') or [c])]
+    time_of = lambda p: [w.get('s', w.get('startMs')) for c in p[key] for w in (c.get('words') or [c])]
     off = sorted(abs(a - b) for a, b in zip(time_of(new), time_of(old))); print('diferença da hora: metade até', off[len(off)//2], 'ms, pior', off[-1])
     ok('vídeo do zero: cortes iguais e as mesmas palavras da 0.8.0')
     back(); back()

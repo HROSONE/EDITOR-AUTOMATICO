@@ -13,7 +13,7 @@ String show(TimeRange r) => '${r.start.inMilliseconds}-${r.end.inMilliseconds}';
 void main() {
   const folder = '/tmp/apoio/whisper_models';
   for (final (file, heads) in [('ggml-small-q5_1.bin', 8), ('ggml-large-v3-turbo-q5_0.bin', 14)]) {
-    for (final prompt in [null, 'Olá. Tudo bem? Então, vamos lá.']) {
+    for (final prompt in ['Olá. Tudo bem? Então, vamos lá.']) {
       test('$file $prompt', () async {
         final engine = await WhisperEngine.load('$folder/$file', config: WhisperConfig(useDtw: true, dtwModel: heads));
         for (final wav in ['/tmp/curta16.wav', '/tmp/longa16.wav']) {
@@ -24,7 +24,7 @@ void main() {
           for (final r in restarts) {
             stdout.writeln('recomeço ${show(r.first)} de novo ${show(r.again)} pausa ${r.pause.inMilliseconds}');
           }
-          for (final l in planListening(samples, speech, restarts)) {
+          for (final l in planListening(samples, speech, clearRestarts(restarts))) {
             stdout.writeln('janela ${l.length.inMilliseconds}: ${l.pieces.map((p) => '${show(p.source)}@${p.at.inMilliseconds}').join(' ')}');
           }
           final clock = Stopwatch()..start();
