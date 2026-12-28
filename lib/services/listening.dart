@@ -415,8 +415,32 @@ Future<Heard> hear(Float32List samples, List<TimeRange> speech, List<Restart> re
     }
   }
   await again([for (final range in whole) speechOutside([range], cut)], const []);
+
+  // Separadas, as duas vezes às vezes saem escritas diferente. Agora foram
+  // ouvidas juntas, e o texto pode mostrar que era repetição mesmo.
+  final together = <Restart>[];
+  for (final restart in restarts) {
+    final range = TimeRange(restart.first.start, restart.start);
+    if (!whole.any((item) => item.start <= range.start && item.end > range.end) ||
+        cut.any((item) => item.start < range.end && item.end > range.start)) {
+      continue;
+    }
+    // Se a segunda vez também foi erro e já saiu, vale a que veio depois dela.
+    var again = restart.again;
+    for (final item in cut) {
+      if (item.start <= again.start && item.end > again.start) again = TimeRange(item.end, item.end + again.duration);
+    }
+    together.add(Restart(first: restart.first, start: restart.start, again: again, cost: restart.cost));
+  }
+  final late = retakesFrom(together, {
+    for (final restart in together)
+      for (final range in [restart.first, restart.again]) range: cuesWithin(cues, range),
+  });
   onProgress(1);
-  return (cues: cuesOutside(cues, cut), retakes: retakes);
+  return (
+    cues: cuesOutside(cues, [...cut, for (final retake in late) retake.range]),
+    retakes: [...retakes, ...late]..sort((a, b) => a.range.start.compareTo(b.range.start)),
+  );
 }
 
 TimeRange _withMargin(TimeRange range, Float32List samples) {
