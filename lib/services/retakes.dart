@@ -57,7 +57,7 @@ class Retake {
 
 /// Um lugar em que o som recomeça igual a pouco antes. Falta conferir o texto.
 class Restart {
-  const Restart({required this.first, required this.start, required this.again});
+  const Restart({required this.first, required this.start, required this.again, this.cost = 1});
 
   /// A fala da primeira vez, sem a pausa do fim.
   final TimeRange first;
@@ -67,6 +67,9 @@ class Restart {
 
   /// O começo da segunda vez, o bastante para comparar.
   final TimeRange again;
+
+  /// O quanto o som das duas vezes difere, como em [SoundPrint.find].
+  final double cost;
   Duration get pause => start - first.end;
 }
 
@@ -99,10 +102,11 @@ List<Restart> findRestarts(Float32List samples, List<TimeRange> speech) {
     return high > low ? voiced.sublist(low, high) : const [];
   }
 
-  final found = <({int from, int start})>[];
+  final found = <({int from, int start, double cost})>[];
   for (final start in starts.skip(1)) {
     int? from;
     var to = 0;
+    var cost = 1.0;
     for (final (length, limit) in const [(45, 0.78), (70, 0.80), (100, 0.82)]) {
       final query = between(start, start + length * 2, length);
       if (query.length < 45) continue;
@@ -113,6 +117,7 @@ List<Restart> findRestarts(Float32List samples, List<TimeRange> speech) {
         if (place.length < query.length * 0.55) break;
         final match = print.find(query, place);
         if (match.cost > limit) break;
+        cost = match.cost;
         // Outra vez só conta depois do fim desta, senão seria a mesma, torta.
         if (from == null || match.from >= to - 5) (from, to) = (match.from, match.to);
         low = match.to - 5;
@@ -127,14 +132,16 @@ List<Restart> findRestarts(Float32List samples, List<TimeRange> speech) {
         final take = between(earlier, start);
         if (take.length > 300) break;
         if (query.length < 20 || take.length < 20 || start - take.last < 25) continue;
-        if (print.find(query, between(earlier, earlier + 40, 40), anchored: true).cost < 0.80) {
+        final match = print.find(query, between(earlier, earlier + 40, 40), anchored: true);
+        if (match.cost < 0.80) {
           from = earlier;
+          cost = match.cost;
           break;
         }
       }
     }
     if (from == null) continue;
-    found.add((from: _snap(from, starts, between, samples), start: start));
+    found.add((from: _snap(from, starts, between, samples), start: start, cost: cost));
   }
 
   final result = <Restart>[];
@@ -146,6 +153,7 @@ List<Restart> findRestarts(Float32List samples, List<TimeRange> speech) {
     if (i + 1 < found.length && found[i + 1].start < stop && found[i + 1].from < stop) stop = found[i + 1].start;
     final again = between(item.start, stop);
     result.add(Restart(
+      cost: item.cost,
       first: TimeRange(_frame * item.from, _frame * (take.last + 1)),
       start: _frame * item.start,
       again: TimeRange(_frame * item.start, _frame * (again.last + 1)),
