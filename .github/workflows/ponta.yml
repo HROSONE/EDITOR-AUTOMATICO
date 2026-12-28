@@ -2,6 +2,7 @@ name: Ponta a ponta (temporário)
 on:
   push:
     branches: [teste-repeticoes]
+    paths: [tool/ponta/rodar_ponta.txt]
 permissions:
   contents: read
 jobs:

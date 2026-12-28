@@ -1,0 +1,59 @@
+name: Escuta (temporário)
+on:
+  push:
+    branches: [teste-repeticoes]
+    paths: [tool/ponta/rodar_escuta.txt]
+permissions:
+  contents: read
+jobs:
+  tempo:
+    strategy:
+      fail-fast: false
+      matrix: {maquina: [ubuntu-24.04-arm]}
+    runs-on: ${{ matrix.maquina }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - name: Tools
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq espeak-ng ffmpeg ninja-build cmake > /dev/null
+          git clone -q --depth 1 -b 3.47.9 https://github.com/flutter/flutter.git ~/flutter
+          echo ~/flutter/bin >> $GITHUB_PATH
+          ~/flutter/bin/flutter --version
+          lscpu | head -20
+      - name: Models
+        run: |
+          mkdir -p /tmp/apoio/whisper_models && cd /tmp/apoio/whisper_models
+          r=5359861c739e955e79d9a303bcbc70fb988958b1
+          for f in ggml-large-v3-turbo-q5_0.bin ggml-small-q5_1.bin; do curl -sSfLO https://huggingface.co/ggerganov/whisper.cpp/resolve/$r/$f; done
+          v=$(grep -A1 "whisper-vad/resolve" -r ~/.pub-cache 2>/dev/null | head -1); echo "$v"
+          ls -l
+      - name: Voice
+        run: |
+          text='Um homem segurou um espirro e rasgou a própria garganta. Ele tapou o nariz com força, fechou a boca e a pressão não teve para onde ir. A dor foi muito, muito forte. Os médicos disseram que isso é raro, mas pode acontecer com qualquer pessoa. No hospital, as imagens mostraram ar solto entre os músculos do pescoço. O homem passou uma semana sem comer pela boca, tomando remédio na veia. Desde então, o conselho é simples. Quando vier a vontade, deixe o espirro sair.'
+          python3 tool/teste_do_motor/fala.py /tmp/fala.wav /tmp/fala.json "$text"
+          python3 tool/ponta/longa.py /tmp/fala /tmp/longa '{"Ele tapou":[7],"Os médicos":[4,7],"No hospital,":[5],"O homem":[8],"Quando vier":[4]}'
+          ffmpeg -v error -y -i /tmp/longa.wav -ar 16000 -ac 1 -c:a pcm_s16le /tmp/longa16.wav
+          ffprobe -v error -show_entries format=duration -of csv=p=0 /tmp/longa16.wav
+      - name: Engine
+        run: |
+          flutter pub get --enforce-lockfile > /dev/null
+          plugin=$(ls -d ~/.pub-cache/hosted/pub.dev/whisper_cpp_flutter_plus-*)
+          arch=; [ "$(uname -m)" = aarch64 ] && arch=-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16
+          cmake -S android_config/motor_rapido -B /tmp/motor -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF -DPLUGIN_ROOT="$plugin" $arch > /dev/null
+          cmake --build /tmp/motor --target whisper_flutter > /dev/null
+          file=$(grep -oP "ggml-silero-v6.2.0.bin" $plugin/lib/src/model_catalog.dart | head -1)
+          rev=$(grep -oP "_vadRevision\s*=\s*'?\K[0-9a-f]{40}|(?<=')[0-9a-f]{40}(?=')" $plugin/lib/src/model_catalog.dart | sort -u)
+          echo "$rev"
+          for r in $rev; do curl -sSfL -o /tmp/apoio/whisper_models/$file https://huggingface.co/ggml-org/whisper-vad/resolve/$r/$file && break; done
+          sha256sum /tmp/apoio/whisper_models/$file
+      - name: Short voice
+        run: |
+          erros='Um homem segurou um espirro e rasgou a própria garganta. Ele tapou o nariz com força, fechou a boca e a pressão não teve para onde ir. A dor foi muito, muito forte. Os médicos disseram que isso é raro.'
+          python3 tool/teste_do_motor/fala.py /tmp/fala2.wav /tmp/fala2.json "$erros"
+          python3 tool/ponta/repete.py /tmp
+          ffmpeg -v error -y -i /tmp/com_erros.wav -ar 16000 -ac 1 -c:a pcm_s16le /tmp/curta16.wav
+      - name: Listen
+        run: LD_PRELOAD=$(find /tmp/motor -name libwhisper_rapido.so) flutter test --no-pub -r expanded tool/ponta/escuta_test.dart

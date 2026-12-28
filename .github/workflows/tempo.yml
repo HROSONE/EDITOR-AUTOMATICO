@@ -2,6 +2,7 @@ name: Tempo (temporário)
 on:
   push:
     branches: [teste-repeticoes]
+    paths: [tool/ponta/rodar_tempo.txt]
 permissions:
   contents: read
 jobs:
