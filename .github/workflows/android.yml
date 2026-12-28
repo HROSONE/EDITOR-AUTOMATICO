@@ -2,7 +2,7 @@ name: Android APK
 
 on:
   push:
-    branches: [main]
+    branches: [teste-narracao-montagem]
     # Mudar só isto não muda o app, então não vira atualização nos celulares.
     paths-ignore: ['**.md', .github/workflows/modelos.yml, 'tool/teste_do_motor/**']
   pull_request:
