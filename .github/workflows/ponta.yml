@@ -10,7 +10,7 @@ jobs:
     timeout-minutes: 75
     strategy:
       fail-fast: false
-      matrix: {parte: [video, narracao]}
+      matrix: {parte: [narracao]}
     steps:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}

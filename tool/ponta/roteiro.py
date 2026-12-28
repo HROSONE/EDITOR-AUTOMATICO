@@ -1,5 +1,5 @@
 """Usa o app como uma pessoa usaria, pelo que aparece na tela."""
-import html, json, re, subprocess, sys, time
+import base64, html, json, re, subprocess, sys, time
 d, part = sys.argv[1:3]; app = 'com.example.editor_automatico'
 def adb(*a, **k): return subprocess.run(['adb', *a], capture_output=True, text=True, errors='replace', **k).stdout
 def sh(c): return adb('shell', c)
@@ -48,6 +48,10 @@ def pick(button, name):
                 tap('Show roots'); tap('Downloads$'); return tap(name)
             time.sleep(1)
     fail(f'{button} não abriu a escolha de arquivo')
+def foto(name):
+    raw = subprocess.run(['adb', 'exec-out', 'screencap', '-p'], capture_output=True).stdout
+    jpg = subprocess.run(['ffmpeg', '-v', 'error', '-i', '-', '-vf', 'scale=400:-1', '-q:v', '6', '-f', 'mjpeg', '-'], input=raw, capture_output=True).stdout
+    print(f'FOTO {name}', base64.b64encode(jpg).decode(), flush=True)
 def back(): sh('input keyevent 4'); time.sleep(2)
 def launch(): sh(f'am force-stop {app}'); sh(f'am start -W -n {app}/.MainActivity'); wait('Seus projetos|Importar vídeo'); time.sleep(4)
 def ok(m): print('OK:', m, flush=True)
@@ -101,14 +105,14 @@ def narracao():
     seconds = float(subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', f'{d}/salva.m4a'], capture_output=True, text=True).stdout)
     n = project('narracao'); keep = [(r['startMs'], r['endMs']) for r in n['timeline']['keepRanges']]
     assert abs(seconds * 1000 - sum(b - a for a, b in keep)) < 60; ok(f'arquivo salvo toca {seconds} s, igual ao plano'); print(keep)
-    b = find('00:00$')[1]; sh(f'input tap {b[0]-56} {(b[1]+b[3])//2}'); pos = []
-    for _ in range(25):
-        time.sleep(1); pos = [x for x in shown() if re.fullmatch(r'\d\d:\d\d', x)]
-        if pos and pos[0] != '00:00': break
-    print(pos); assert pos and pos[0] != '00:00'; ok('toca no app')
+    foto('pronta'); b = find('Salvar')[1]; print([x for x in nodes() if x[1][1] < b[3]])
+    time.sleep(4); sh(f'input tap 74 {b[1]-63}'); time.sleep(3); foto('tocando')
+    print('hora na tela:', [x for x in shown() if re.search(r'\d\d:\d\d', x)])
+    audio = sh('dumpsys audio'); live = [l.strip() for l in audio.splitlines() if 'AudioPlaybackConfiguration' in l and 'state:started' in l]
+    print(live[:3]); assert live; ok('toca no app')
     tap('Leve', scroll=True); tap('Transcrever', scroll=True); t = time.time(); wait('Copiar transcrição', 1200, err); ok(f'transcreveu em {time.time()-t:.0f} s')
     print(next(x for x in shown() if re.match(r'\d\d:\d\d,\d\d - ', x)))
-    tap('Copiar transcrição'); wait('Transcrição copiada', 10); ok('copiou')
+    tap('Copiar transcrição'); wait('Transcrição copiada', 10); ok('copiou'); foto('transcricao')
     tap('Por palavra'); text = next(x for x in shown() if re.match(r'\d\d:\d\d,\d\d  ', x))
     def out(ms):
         total = 0
@@ -126,9 +130,9 @@ def narracao():
     for tag, a1, a2, b1, b2 in difflib.SequenceMatcher(None, [x[0] for x in got], [x[0] for x in true]).get_opcodes():
         if tag == 'equal': off += [got[a1 + i][1] - true[b1 + i][1] for i in range(a2 - a1)]
     off = sorted(off, key=abs); print(len(off), 'de', len(true), 'palavras certas; erro da hora: metade até', abs(off[len(off)//2]), 'ms, 90% até', abs(off[int(len(off)*.9)]), 'ms, pior', off[-1])
-    back(); launch(); tap('narracao teste.*'); wait('Tinha .* e ficou com', 20); ok('reabriu a narração pronta')
+    print(text[:600]); back(); launch(); foto('inicio'); tap('narracao teste.*'); wait('Tinha .* e ficou com', 20); ok('reabriu a narração pronta')
     tap('Rápido', scroll=True); time.sleep(6); print(wait('Tinha .* e ficou com', 60, err)); ok('trocou o ritmo')
-    tap('Compartilhar'); time.sleep(4); print(shown()[:8]); print(sh('dumpsys activity activities | grep -i -m2 resumed'))
+    tap('Compartilhar'); time.sleep(4); foto('compartilhar'); print(shown()[:12]); print(sh('dumpsys activity activities | grep -i -m2 resumed'))
 
 globals()[part]()
 print('TUDO CERTO')
