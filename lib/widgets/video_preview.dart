@@ -35,7 +35,7 @@ class VideoPreview extends StatelessWidget {
         ),
       ),
     ),
-    _Controls(
+    VideoControls(
       controller: controller,
       trailing: IconButton(
         tooltip: 'Tela cheia',
@@ -49,10 +49,10 @@ class VideoPreview extends StatelessWidget {
   ]);
 }
 
-class _Controls extends StatelessWidget {
-  const _Controls({required this.controller, required this.trailing});
+class VideoControls extends StatelessWidget {
+  const VideoControls({super.key, required this.controller, this.trailing});
   final VideoPlayerController controller;
-  final Widget trailing;
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<VideoPlayerValue>(
@@ -73,7 +73,7 @@ class _Controls extends StatelessWidget {
           onChanged: (position) => controller.seekTo(Duration(milliseconds: position.round())),
         )),
         Text(formatClock(value.duration)),
-        trailing,
+        if (trailing case final Widget extra) extra,
       ]);
     },
   );
@@ -130,7 +130,7 @@ class _FullscreenVideoPageState extends State<FullscreenVideoPage> {
             color: Colors.black54,
             child: SafeArea(top: false, child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              child: _Controls(
+              child: VideoControls(
                 controller: widget.controller,
                 trailing: IconButton(
                   tooltip: 'Sair da tela cheia',

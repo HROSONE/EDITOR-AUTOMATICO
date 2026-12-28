@@ -14,8 +14,8 @@ void main() {
       );
 
       expect(timeline.keepRanges, hasLength(3));
-      expect(timeline.keepRanges.first.start, const Duration(milliseconds: 890));
-      expect(timeline.keepRanges.first.end, const Duration(milliseconds: 2170));
+      expect(timeline.keepRanges.first.start, const Duration(milliseconds: 950));
+      expect(timeline.keepRanges.first.end, const Duration(milliseconds: 2080));
       expect(timeline.removedRanges, hasLength(4));
       expect(timeline.outputDuration.inMilliseconds, lessThan(10000));
       expect(timeline.removedDuration.inMilliseconds, greaterThan(4000));
@@ -122,7 +122,9 @@ void main() {
     });
 
     test('captions stay in order and never overlap', () {
-      final plan = planSpeech(vad, [cue(500, 3000, 'um'), cue(2800, 3200, 'dois'), cue(5100, 8900, 'tres'), cue(8800, 13000, 'quatro')]);
+      final plan = planSpeech(vad, [
+        cue(500, 3000, 'Um dois.'), cue(2800, 3200, 'Três quatro.'), cue(5100, 8900, 'Cinco seis.'), cue(8800, 13000, 'Sete oito.'),
+      ]);
       expect(plan.cues, hasLength(4));
       for (var i = 0; i < plan.cues.length; i++) {
         expect(plan.cues[i].end, greaterThan(plan.cues[i].start));

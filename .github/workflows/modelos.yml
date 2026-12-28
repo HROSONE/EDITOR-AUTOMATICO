@@ -46,7 +46,7 @@ jobs:
       - name: Transcribe a Portuguese sample with the app's engine
         run: |
           sudo apt-get update -q && sudo apt-get install -yq espeak-ng ffmpeg ninja-build > /dev/null
-          text='Um homem segurou um espirro e rasgou a própria garganta. Ele tapou o nariz, fechou a boca e a pressão não teve para onde ir. Os médicos disseram que isso é raro, mas pode acontecer com qualquer pessoa.'
+          text='Um homem segurou um espirro e rasgou a própria garganta. Ele tapou o nariz, fechou a boca e a pressão não teve para onde ir. Os médicos disseram que isso é raro, mas pode acontecer com qualquer pessoa. Ele sentiu um estalo no pescoço e a voz mudou na mesma hora. No hospital, as imagens mostraram ar solto entre os músculos, onde ele nunca deveria estar. O homem passou uma semana sem comer pela boca, tomando remédio na veia, até a ferida fechar sozinha. Desde então, o conselho é simples. Quando vier a vontade, deixe o espirro sair, mas cubra o rosto com o braço para não espalhar nada em ninguém.'
           python3 tool/teste_do_motor/fala.py /tmp/fala.wav /tmp/fala.json "$text"
           ffmpeg -v error -i /tmp/fala.wav -ar 16000 -ac 1 /tmp/fala16.wav
           flutter pub get --enforce-lockfile > /dev/null

@@ -92,20 +92,39 @@ jobs:
           channel: stable
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
-      - name: Build versions 1 and 2 of the app
+      - name: Build the published version and this one
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          flutter create . --platforms=android --project-name editor_automatico
-          base=$(tool/base.sh "$FLUTTER_VERSION")
-          python3 tool/preparar_android.py "$base"
-          echo "BASE=$base" >> "$GITHUB_ENV"
-          flutter pub get --enforce-lockfile
-          mkdir -p /tmp/teste
-          for build in 2 1; do
+          prepare() {
+            flutter create . --platforms=android --project-name editor_automatico
+            python3 tool/preparar_android.py "$base"
+            flutter pub get --enforce-lockfile
+          }
+          build() {
             flutter build apk --release --no-tree-shake-icons --target-platform android-x64 \
-              --build-number=$build --dart-define=APP_BUILD=$build --dart-define=APP_VERSION=teste-$build \
+              --build-number=$1 --dart-define=APP_BUILD=$1 --dart-define=APP_VERSION=teste-$1 \
               --dart-define=APP_BASE=$base --dart-define=UPDATE_URL=http://10.0.2.2:8000/atualizacao.json
-            cp build/app/outputs/flutter-apk/app-release.apk /tmp/teste/$build.apk
-          done
+            cp build/app/outputs/flutter-apk/app-release.apk /tmp/teste/$1.apk
+          }
+          mkdir -p /tmp/teste
+          base=$(tool/base.sh "$FLUTTER_VERSION")
+          echo "BASE=$base" >> "$GITHUB_ENV"
+          prepare
+          build 2
+          # A versão 1 é a que está nos celulares, se esta for uma atualização pequena dela.
+          tag=$(gh release view --json tagName --jq .tagName || true)
+          if [ -n "$tag" ]; then
+            git fetch --depth 1 origin tag "$tag"
+            git worktree add /tmp/publicada "$tag"
+            if [ "$(cd /tmp/publicada && tool/base.sh "$FLUTTER_VERSION")" = "$base" ]; then
+              echo "versão 1: $tag"
+              cd /tmp/publicada
+              prepare
+            fi
+          fi
+          build 1
+          cd "$GITHUB_WORKSPACE"
           python3 tool/pacote_atualizacao.py /tmp/teste/pacote 2 teste-2 "$base" Teste https://github.com x86_64=/tmp/teste/2.apk
       - name: Enable KVM
         run: |

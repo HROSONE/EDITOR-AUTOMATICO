@@ -2,7 +2,7 @@
 
 Aplicativo Flutter Android-first para editar vídeos com processamento local.
 
-## Estado atual — versão 0.5.0
+## Estado atual — versão 0.6.0
 
 - Importação de vídeo e cópia para armazenamento privado.
 - Lista de projetos persistida localmente.
@@ -11,9 +11,11 @@ Aplicativo Flutter Android-first para editar vídeos com processamento local.
 - Transcrição automática em português com Whisper.cpp no próprio aparelho.
 - Detecção Silero VAD de regiões de fala e geração de um plano de cortes não destrutivo com margens de segurança.
 - Revisão do plano de cortes: pausas detectadas podem ser restauradas antes da renderização.
-- Três ritmos de corte (suave, normal e rápido), com emendas sem estalo no som.
+- Três ritmos de corte (suave, normal e rápido), com emendas sem estalo no som. Respirações e pausas curtas que o detector de voz deixa passar saem pelo volume (`speech_refiner.dart`).
 - Geração de legendas SRT sincronizadas pelos timestamps do Whisper, com texto corrigível antes do vídeo final.
 - Seis fontes de legenda, na prévia e no vídeo (licença SIL OFL, textos em `assets/licencas`).
+- Cinco estilos de legenda: frase, animada, duas palavras, palavra única e karaokê. A hora de cada palavra vem do alinhamento do Whisper. Prévia e vídeo usam as mesmas contas (`caption_look.dart`).
+- Lugar da legenda: em cima, no meio, embaixo ou arrastada com o dedo.
 - Tela cheia no vídeo original e no vídeo final.
 - Atualização pelo próprio app, baixando só o código (ver abaixo).
 - Download sob demanda do modelo Whisper Grande (large-v3-turbo, 574 MB) ou Leve (small, 190 MB); depois do download, a inferência funciona offline.
@@ -49,7 +51,7 @@ O plugin Whisper exige Android API 24 ou superior. `tool/preparar_android.py` co
 
 ## Testes automatizados
 
-`test/` cobre o plano de cortes, as legendas e o atualizador. No GitHub, um Android emulado também recebe uma atualização de verdade, descarta uma estragada e gera vídeos com cada fonte (`tool/testar_atualizacao.sh` e `integration_test/render_test.dart`). Quando os modelos de transcrição mudam, `tool/teste_do_motor` transcreve uma fala com o mesmo motor e as mesmas opções do app.
+`test/` cobre o plano de cortes, as legendas e o atualizador. No GitHub, um Android emulado também atualiza da última versão publicada para a nova, descarta uma estragada e gera vídeos com cada fonte e estilo (`tool/testar_atualizacao.sh` e `integration_test/render_test.dart`). Quando os modelos de transcrição mudam, `tool/teste_do_motor` transcreve uma fala com o mesmo motor e as mesmas opções do app.
 
 ## Desenvolvimento
 

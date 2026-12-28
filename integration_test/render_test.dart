@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:editor_automatico/services/automatic_editor_service.dart';
 import 'package:editor_automatico/services/caption_fonts.dart';
+import 'package:editor_automatico/services/caption_look.dart';
+import 'package:editor_automatico/services/caption_words.dart';
 import 'package:editor_automatico/services/edit_timeline.dart';
 import 'package:ffmpeg_kit_flutter_new_video/ffmpeg_kit.dart';
 import 'package:ffmpeg_kit_flutter_new_video/ffprobe_kit.dart';
@@ -42,8 +44,8 @@ void main() {
     final looks = <List<int>>[];
     for (final font in CaptionFont.values) {
       final file = await AutomaticEditorService().renderEditedMp4(
-        videoPath: '$folder/amostra.mp4', originalSrt: SrtCodec.write([cue]),
-        projectId: 'teste', timeline: timeline, font: font, onStage: (_) {},
+        videoPath: '$folder/amostra.mp4', cues: const [cue],
+        projectId: 'teste', timeline: timeline, look: CaptionLook(font: font), onStage: (_) {},
       );
       final info = (await FFprobeKit.getMediaInformation(file.path)).getMediaInformation()!;
       expect(double.parse(info.getDuration()!), closeTo(3.0, 0.1));
@@ -60,5 +62,39 @@ void main() {
       }
       looks.add(withCaption);
     }
+
+    // Os estilos, com a hora de cada palavra, no alto da tela.
+    final spoken = SubtitleCueData.fromWords(const [
+      CaptionWord(start: Duration(seconds: 1), end: Duration(milliseconds: 1400), text: 'Não'),
+      CaptionWord(start: Duration(milliseconds: 1400), end: Duration(milliseconds: 1700), text: 'é'),
+      CaptionWord(start: Duration(milliseconds: 1700), end: Duration(seconds: 2), text: 'ação'),
+    ]);
+    // Pontos amarelos e brancos de um quadro, e a linha média deles.
+    Future<({int yellow, int white, double row})> colors(File video, String at) async {
+      await ffmpeg('-y -ss $at -i ${video.path} -frames:v 1 -f rawvideo -pix_fmt rgb24 $folder/cores.raw');
+      final rgb = await File('$folder/cores.raw').readAsBytes();
+      var yellow = 0, white = 0, rows = 0;
+      for (var i = 0; i < rgb.length; i += 3) {
+        if (rgb[i] < 200 || rgb[i + 1] < 180) continue;
+        rgb[i + 2] < 110 ? yellow++ : white++;
+        rows += i ~/ 3 ~/ 360;
+      }
+      return (yellow: yellow, white: white, row: rows / (yellow + white + 0.001));
+    }
+
+    final seen = <CaptionStyle, List<({int yellow, int white, double row})>>{};
+    for (final style in CaptionStyle.values.skip(1)) {
+      final file = await AutomaticEditorService().renderEditedMp4(
+        videoPath: '$folder/amostra.mp4', cues: [spoken], projectId: 'teste', timeline: timeline,
+        look: CaptionLook(style: style, place: CaptionPlace.top), onStage: (_) {},
+      );
+      seen[style] = [for (final at in ['0.3', '0.9']) await colors(file, at)];
+      expect(seen[style]!.last.row, inInclusiveRange(60, 125), reason: '${style.name} fora do alto da tela');
+    }
+    final karaoke = seen.remove(CaptionStyle.karaoke)!;
+    expect(karaoke.every((frame) => frame.yellow > 60 && frame.white > 60), isTrue, reason: '$karaoke');
+    expect(seen.values.expand((frames) => frames).every((frame) => frame.yellow < 20), isTrue, reason: '$seen');
+    final animated = seen[CaptionStyle.animada]!;
+    expect(animated.last.white, greaterThan(animated.first.white * 1.5), reason: '$animated');
   }, timeout: const Timeout(Duration(minutes: 8)));
 }

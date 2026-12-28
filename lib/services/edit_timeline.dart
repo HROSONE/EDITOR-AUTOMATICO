@@ -1,3 +1,5 @@
+import 'caption_words.dart';
+
 class TimeRange {
   const TimeRange(this.start, this.end);
   final Duration start;
@@ -26,11 +28,11 @@ TimeRange vadRangeToTimeRange(Duration start, Duration end) =>
 /// Quanto de respiro fica em volta de cada fala.
 enum CutPace {
   suave('Suave', 'Deixa um respiro maior entre as falas.',
-    leadIn: Duration(milliseconds: 200), tail: Duration(milliseconds: 300), minCut: Duration(milliseconds: 300)),
-  normal('Normal', 'Tira as pausas e deixa um respiro curto.',
-    leadIn: Duration(milliseconds: 110), tail: Duration(milliseconds: 170), minCut: Duration(milliseconds: 150)),
+    leadIn: Duration(milliseconds: 120), tail: Duration(milliseconds: 180), minCut: Duration(milliseconds: 120)),
+  normal('Normal', 'Tira as pausas e as respirações.',
+    leadIn: Duration(milliseconds: 50), tail: Duration(milliseconds: 80), minCut: Duration(milliseconds: 80)),
   rapido('Rápido', 'Uma fala quase colada na outra, como nos Shorts.',
-    leadIn: Duration(milliseconds: 50), tail: Duration(milliseconds: 90), minCut: Duration(milliseconds: 100));
+    leadIn: Duration(milliseconds: 30), tail: Duration(milliseconds: 40), minCut: Duration(milliseconds: 70));
 
   const CutPace(this.label, this.description,
     {required this.leadIn, required this.tail, required this.minCut});
@@ -49,11 +51,15 @@ enum CutPace {
 
 /// Uma legenda como o Whisper entregou, com a confiança que ele deu às palavras.
 class RecognizedCue {
-  const RecognizedCue({required this.start, required this.end, required this.text, required this.confidence});
+  const RecognizedCue({required this.start, required this.end, required this.text, required this.confidence,
+    this.words = const []});
   final Duration start;
   final Duration end;
   final String text;
   final double confidence;
+
+  /// Vazio quando o Whisper não deu o tempo de cada palavra.
+  final List<CaptionWord> words;
 }
 
 class SpeechPlan {
@@ -62,71 +68,87 @@ class SpeechPlan {
   final List<SubtitleCueData> cues;
 }
 
-/// Combina o detector de voz com as legendas.
+/// Combina o detector de voz com o que o Whisper ouviu.
 ///
-/// O detector diz onde há voz; o Whisper diz o quê, mas com tempos frouxos, que
-/// invadem as pausas, e às vezes inventa frases no silêncio. Então as legendas
-/// são encaixadas nas falas, e as que ficam longe de qualquer voz só valem
-/// quando o Whisper tem confiança nelas (aí o trecho também é preservado).
+/// O detector diz onde há voz; o Whisper diz o quê, mas às vezes inventa frases
+/// no silêncio. Então o texto que fica longe de qualquer voz só vale quando o
+/// Whisper tem confiança nele (aí o trecho também é preservado). As palavras que
+/// sobram são encaixadas nas falas e agrupadas em legendas.
 SpeechPlan planSpeech(List<TimeRange> vad, List<RecognizedCue> cues, {
   Duration near = const Duration(milliseconds: 600),
   double minConfidence = 0.6,
 }) {
-  if (vad.isEmpty) {
-    return SpeechPlan(
-      speech: [for (final c in cues) TimeRange(c.start, c.end)],
-      cues: [for (final c in cues) SubtitleCueData(start: c.start, end: c.end, text: c.text)],
-    );
-  }
   final speech = [...vad];
-  final accepted = <RecognizedCue>[];
+  final words = <CaptionWord>[];
   for (final cue in cues) {
-    final gap = vad.map((r) => _distance(r, cue.start, cue.end)).reduce((a, b) => a < b ? a : b);
-    if (gap > near) {
-      if (cue.confidence < minConfidence) continue;
+    if (vad.isEmpty) {
       speech.add(TimeRange(cue.start, cue.end));
+    } else {
+      final gap = vad.map((r) => _distance(r, cue.start, cue.end)).reduce((a, b) => a < b ? a : b);
+      if (gap > near) {
+        if (cue.confidence < minConfidence) continue;
+        speech.add(TimeRange(cue.start, cue.end));
+      }
     }
-    accepted.add(cue);
+    words.addAll(cue.words.isNotEmpty ? cue.words
+        : spreadWords(splitWords(cue.text), cue.start, cue.end, speech));
   }
   speech.sort((a, b) => a.start.compareTo(b.start));
+  return SpeechPlan(speech: speech, cues: [
+    for (final phrase in groupPhrases(fitWords(words, speech))) SubtitleCueData.fromWords(phrase),
+  ]);
+}
 
-  const minimum = Duration(milliseconds: 500);
-  final aligned = <SubtitleCueData>[];
-  for (final cue in accepted) {
-    final touching = speech.where((r) => r.start < cue.end && cue.start < r.end).toList();
-    var start = cue.start;
-    var end = cue.end;
-    if (touching.isEmpty) {
-      final nearest = speech.reduce((a, b) =>
-        _distance(a, cue.start, cue.end) <= _distance(b, cue.start, cue.end) ? a : b);
-      if (nearest.start >= cue.end) {
-        start = nearest.start;
-        end = nearest.start + minimum;
-      } else {
-        start = nearest.end - minimum;
-        end = nearest.end;
-      }
-    } else {
-      if (start < touching.first.start) start = touching.first.start;
-      if (end > touching.last.end) end = touching.last.end;
-    }
-    if (start.isNegative) start = Duration.zero;
-    if (aligned.isNotEmpty && start < aligned.last.end) {
-      final previous = aligned.last;
-      // Duas legendas disputando o mesmo pedaço de fala dividem o tempo.
-      if (end <= previous.end || end - previous.end < minimum) {
-        final total = (end > previous.end ? end : previous.end) - previous.start;
-        final middle = previous.start + total * (previous.text.length / (previous.text.length + cue.text.length));
-        aligned[aligned.length - 1] = SubtitleCueData(start: previous.start, end: middle, text: previous.text);
-        start = middle;
-        if (end < previous.end) end = previous.end;
-      } else {
-        start = previous.end;
+/// Põe as palavras em ordem e dentro das falas.
+///
+/// O fim de cada palavra é certeiro, mas o começo é só o fim da anterior. Quando
+/// há uma pausa entre as duas, a palavra começa depois dela.
+List<CaptionWord> fitWords(List<CaptionWord> words, List<TimeRange> speech) {
+  const minimum = Duration(milliseconds: 80);
+  const ms90 = Duration(milliseconds: 90);
+  const ms150 = Duration(milliseconds: 150);
+  const ms250 = Duration(milliseconds: 250);
+  final starts = <Duration>[];
+  for (final word in words) {
+    var start = word.start;
+    if (speech.isNotEmpty && start < speech.first.start) start = speech.first.start;
+    for (var i = 0; i + 1 < speech.length; i++) {
+      final pause = TimeRange(speech[i].end, speech[i + 1].start);
+      if (pause.end <= start || pause.duration < const Duration(milliseconds: 60)) continue;
+      if (pause.start >= word.end) break;
+      final before = pause.start - start;
+      final spokenAfter = word.end - pause.end >= const Duration(milliseconds: 40);
+      if (spokenAfter && (before <= ms90 || (before <= ms250 && pause.duration >= ms150))) {
+        start = pause.end;
+      } else if (start > pause.start && pause.end - start < start - pause.start) {
+        start = pause.end;
       }
     }
-    if (end > start) aligned.add(SubtitleCueData(start: start, end: end, text: cue.text));
+    if (starts.isNotEmpty && start < starts.last + minimum) start = starts.last + minimum;
+    starts.add(start);
   }
-  return SpeechPlan(speech: speech, cues: aligned);
+  return [
+    for (var i = 0; i < words.length; i++)
+      CaptionWord(text: words[i].text, start: starts[i], end: _wordEnd(
+        starts[i], words[i].end, i + 1 < words.length ? starts[i + 1] : null, speech, minimum)),
+  ];
+}
+
+/// A palavra fica até a próxima começar ou até a voz parar, o que vier antes.
+Duration _wordEnd(Duration start, Duration end, Duration? next, List<TimeRange> speech, Duration minimum) {
+  var limit = next ?? end;
+  for (var i = 0; i < speech.length; i++) {
+    if (speech[i].end <= start) continue;
+    // Um buraquinho no meio da palavra não a encerra.
+    var last = i;
+    while (last + 1 < speech.length &&
+        (speech[last + 1].start - speech[last].end < const Duration(milliseconds: 120) || speech[last].end < end - const Duration(milliseconds: 60))) {
+      last++;
+    }
+    if (speech[last].end < limit) limit = speech[last].end;
+    break;
+  }
+  return limit < start + minimum ? start + minimum : limit;
 }
 
 Duration _distance(TimeRange range, Duration start, Duration end) {
@@ -136,10 +158,28 @@ Duration _distance(TimeRange range, Duration start, Duration end) {
 }
 
 class SubtitleCueData {
-  const SubtitleCueData({required this.start, required this.end, required this.text});
+  const SubtitleCueData({required this.start, required this.end, required this.text, this.words = const []});
+  SubtitleCueData.fromWords(List<CaptionWord> words) : this(
+    start: words.first.start, end: words.last.end, text: words.map((word) => word.text).join(' '), words: words);
   final Duration start;
   final Duration end;
   final String text;
+
+  /// O tempo de cada palavra. Vazio nos projetos de versões antigas.
+  final List<CaptionWord> words;
+
+  Map<String, Object> toJson() => {
+    'startMs': start.inMilliseconds, 'endMs': end.inMilliseconds, 'text': text,
+    'words': [for (final word in words) word.toJson()],
+  };
+  factory SubtitleCueData.fromJson(Map<String, dynamic> json) => SubtitleCueData(
+    start: Duration(milliseconds: json['startMs'] as int),
+    end: Duration(milliseconds: json['endMs'] as int),
+    text: json['text'] as String,
+    words: [
+      for (final word in json['words'] as List) CaptionWord.fromJson(Map<String, dynamic>.from(word as Map)),
+    ],
+  );
 }
 
 class EditTimeline {
@@ -173,16 +213,24 @@ class EditTimeline {
       return EditTimeline(sourceDuration: sourceDuration,
         keepRanges: sourceDuration > Duration.zero ? [TimeRange(Duration.zero, sourceDuration)] : const []);
     }
-    final sorted = speechRanges
-      .where((r) => r.end > Duration.zero && r.start < sourceDuration)
+    final joined = <TimeRange>[];
+    for (final range in [...speechRanges]..sort((a, b) => a.start.compareTo(b.start))) {
+      if (joined.isNotEmpty && range.start - joined.last.end <= const Duration(milliseconds: 60)) {
+        final previous = joined.removeLast();
+        joined.add(TimeRange(previous.start, range.end > previous.end ? range.end : previous.end));
+      } else {
+        joined.add(range);
+      }
+    }
+    final sorted = joined
+      .where((r) => r.end > Duration.zero && r.start < sourceDuration && r.duration >= const Duration(milliseconds: 40))
       .map((r) {
         final start = r.start - leadIn;
         final end = r.end + tail;
         return TimeRange(start < Duration.zero ? Duration.zero : start,
           end > sourceDuration ? sourceDuration : end);
       })
-      .where((r) => r.duration >= const Duration(milliseconds: 180))
-      .toList()..sort((a, b) => a.start.compareTo(b.start));
+      .toList();
     if (sorted.isEmpty) {
       return EditTimeline(sourceDuration: sourceDuration, keepRanges: [TimeRange(Duration.zero, sourceDuration)]);
     }
@@ -221,7 +269,10 @@ class EditTimeline {
       final start = mapToOutput(cue.start);
       final end = mapToOutput(cue.end);
       if (end - start < const Duration(milliseconds: 80)) continue;
-      result.add(SubtitleCueData(start: start, end: end, text: cue.text));
+      result.add(SubtitleCueData(start: start, end: end, text: cue.text, words: [
+        for (final word in cue.words)
+          CaptionWord(start: mapToOutput(word.start), end: mapToOutput(word.end), text: word.text),
+      ]));
     }
     result.sort((a, b) => a.start.compareTo(b.start));
     return result;

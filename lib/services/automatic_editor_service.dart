@@ -10,19 +10,49 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:whisper_cpp_flutter_plus/whisper_cpp_flutter_plus.dart';
 
+import '../widgets/caption_painter.dart';
 import 'caption_fonts.dart';
+import 'caption_look.dart';
+import 'caption_words.dart';
 import 'device_bridge.dart';
 import 'edit_timeline.dart';
+import 'speech_refiner.dart';
 import 'transcription_models.dart';
 
 class AutomaticTranscription {
   const AutomaticTranscription({
-    required this.srt, required this.text, required this.audioPath,
+    required this.cues, required this.audioPath,
     required this.modelPath, required this.timeline, required this.srtPath,
     this.speechRanges = const [], this.pace = CutPace.normal,
+    this.refined = false, this.measuredWords = false,
   });
-  final String srt;
-  final String text;
+
+  /// Lê um projeto guardado, desta versão ou das anteriores.
+  factory AutomaticTranscription.fromState(Map<String, dynamic> saved) {
+    final srt = saved['srt'] as String;
+    var cues = SrtCodec.parse(srt);
+    if (saved['cues'] case final List<dynamic> list) {
+      final stored = [for (final item in list) SubtitleCueData.fromJson(Map<String, dynamic>.from(item as Map))];
+      // Se uma versão antiga mexeu no texto, vale o texto.
+      if (SrtCodec.write(stored) == srt) cues = stored;
+    }
+    return AutomaticTranscription(
+      cues: cues,
+      srtPath: saved['srtPath'] as String,
+      audioPath: saved['audioPath'] as String,
+      modelPath: saved['modelPath'] as String,
+      timeline: EditTimeline.fromJson(Map<String, dynamic>.from(saved['timeline'] as Map)),
+      speechRanges: [
+        if (saved['speech'] case final List<dynamic> list)
+          for (final item in list) TimeRange.fromJson(Map<String, dynamic>.from(item as Map)),
+      ],
+      pace: CutPace.fromName(saved['pace']),
+      refined: saved['refined'] == true,
+      measuredWords: saved['measuredWords'] == true,
+    );
+  }
+
+  final List<SubtitleCueData> cues;
   final String audioPath;
   final String modelPath;
   final EditTimeline timeline;
@@ -31,8 +61,19 @@ class AutomaticTranscription {
   /// Falas encontradas, guardadas para refazer os cortes sem transcrever de novo.
   final List<TimeRange> speechRanges;
   final CutPace pace;
-  List<TimeRange> get longPauses => timeline.removedRanges
-      .where((r) => r.duration >= const Duration(milliseconds: 1200)).toList();
+
+  /// Falso nos projetos em que [speechRanges] ainda tem respirações dentro.
+  final bool refined;
+
+  /// Verdadeiro quando a hora de cada palavra foi medida, e não calculada.
+  final bool measuredWords;
+
+  AutomaticTranscription copyWith({List<SubtitleCueData>? cues, EditTimeline? timeline,
+    List<TimeRange>? speechRanges, CutPace? pace, bool? refined}) => AutomaticTranscription(
+      cues: cues ?? this.cues, audioPath: audioPath, modelPath: modelPath, srtPath: srtPath,
+      timeline: timeline ?? this.timeline, speechRanges: speechRanges ?? this.speechRanges,
+      pace: pace ?? this.pace, refined: refined ?? this.refined, measuredWords: measuredWords,
+    );
 }
 
 class AutomaticEditorService {
@@ -80,6 +121,12 @@ class AutomaticEditorService {
       throw StateError('Não foi possível extrair o áudio. ${await extraction.getOutput() ?? 'FFmpeg falhou.'}');
     }
 
+    // A hora fina das palavras usa uma parte do motor que, em casos raros, fecha
+    // o app. Se isso acontecer duas vezes neste vídeo, a próxima vai sem ela.
+    final attempts = File('${workDir.path}/tentativas.txt');
+    final unfinished = await attempts.exists() ? int.tryParse(await attempts.readAsString()) ?? 0 : 0;
+    final precise = unfinished < 2;
+
     final manager = WhisperModelManager();
     WhisperEngine? engine;
     WhisperVad? vad;
@@ -87,7 +134,8 @@ class AutomaticEditorService {
       final modelFile = await _ensureModel(manager, model, onStage, onProgress);
       onStage('Abrindo o modelo ${model.label.toLowerCase()}…');
       onProgress(0);
-      engine = await WhisperEngine.load(modelFile.path);
+      engine = await WhisperEngine.load(modelFile.path,
+        config: WhisperConfig(useDtw: precise, dtwModel: model.alignmentPreset));
       final samples = await WhisperAudio.readWav(wav);
 
       onStage('Preparando o detector de voz…');
@@ -106,10 +154,12 @@ class AutomaticEditorService {
       vad = WhisperVad.load(vadModel.path, useGpu: false, threads: 2);
       final speech = vad.segments(samples, threshold: 0.45, minSpeechMs: 120,
         minSilenceMs: 200, speechPadMs: 30);
-      final vadSpeechRanges = speech.map((s) => vadRangeToTimeRange(s.start, s.end)).toList();
+      final speechRanges = refineSpeech(samples,
+        speech.map((s) => vadRangeToTimeRange(s.start, s.end)).toList());
 
       if (_cancelRequested) throw StateError('Processamento cancelado.');
       onStage('Transcrevendo em português. Pode levar alguns minutos, deixe o app aberto.');
+      if (precise) await attempts.writeAsString('${unfinished + 1}', flush: true);
       final task = engine.transcribe(samples, options: const TranscribeOptions(
         language: 'pt', tokenTimestamps: true, threads: 4, noContext: true,
         // Legendas curtas, que cabem em duas linhas na tela em pé.
@@ -125,15 +175,23 @@ class AutomaticEditorService {
       } finally {
         await subscription.cancel();
         _activeWhisperTask = null;
+        if (precise && await attempts.exists()) await attempts.delete();
       }
       if (_cancelRequested) throw StateError('Transcrição cancelada.');
 
-      final plan = planSpeech(vadSpeechRanges, [
+      final words = wordsBySegment([
         for (final segment in result.segments)
+          (text: segment.text, pieces: [
+            for (final token in segment.tokens)
+              SpokenPiece(text: token.text, start: token.start, end: token.end, mark: token.dtwTimestamp),
+          ]),
+      ]);
+      final plan = planSpeech(speechRanges, [
+        for (final (index, segment) in result.segments.indexed)
           if (segment.text.trim().isNotEmpty && segment.end > segment.start)
             RecognizedCue(
               start: segment.start, end: segment.end, text: segment.text.trim(),
-              confidence: _confidence(segment),
+              confidence: _confidence(segment), words: words[index],
             ),
       ]);
       if (plan.cues.isEmpty) throw StateError('Não encontrei fala para legendar neste vídeo.');
@@ -144,9 +202,9 @@ class AutomaticEditorService {
       final srtFile = File('${workDir.path}/legendas_originais.srt');
       await srtFile.writeAsString(srt, flush: true);
       final transcription = AutomaticTranscription(
-        srt: srt, text: plan.cues.map((cue) => cue.text).join(' '), audioPath: wav.path,
+        cues: plan.cues, audioPath: wav.path,
         modelPath: modelFile.path, timeline: timeline, srtPath: srtFile.path,
-        speechRanges: plan.speech, pace: pace,
+        speechRanges: plan.speech, pace: pace, refined: true, measuredWords: precise,
       );
       await saveProjectState(projectId: projectId, transcription: transcription);
       onProgress(1);
@@ -206,6 +264,26 @@ class AutomaticEditorService {
     return installed;
   }
 
+  /// Refaz os cortes de um projeto antigo com o som que ficou guardado, sem
+  /// transcrever de novo. O texto corrigido continua.
+  Future<AutomaticTranscription> refineCuts(AutomaticTranscription project,
+    {required Duration sourceDuration, required CutPace pace}) async {
+    final wav = File(project.audioPath);
+    if (project.speechRanges.isEmpty || !await wav.exists()) {
+      throw StateError('O som deste projeto não ficou guardado. Toque em Refazer análise automática.');
+    }
+    final speech = refineSpeech(await WhisperAudio.readWav(wav), project.speechRanges);
+    final words = [
+      for (final cue in project.cues)
+        ...(cue.words.isNotEmpty ? cue.words : spreadWords(splitWords(cue.text), cue.start, cue.end, speech)),
+    ];
+    return project.copyWith(
+      cues: [for (final phrase in groupPhrases(fitWords(words, speech))) SubtitleCueData.fromWords(phrase)],
+      speechRanges: speech, pace: pace, refined: true,
+      timeline: EditTimeline.fromSpeech(sourceDuration: sourceDuration, speechRanges: speech, pace: pace),
+    );
+  }
+
   static double _confidence(WhisperSegment segment) {
     final words = segment.tokens.where((token) => !token.text.startsWith('[')).toList();
     if (words.isEmpty) return 0;
@@ -216,11 +294,19 @@ class AutomaticEditorService {
     required String projectId,
     required AutomaticTranscription transcription,
     String? renderedVideoPath,
+    CaptionLook? look,
   }) async {
     final directory = await _projectDirectory(projectId);
     final file = File('${directory.path}/project_state.json');
     await file.writeAsString(jsonEncode({
-      'version': 1, 'srt': transcription.srt, 'text': transcription.text,
+      // O texto simples continua indo junto, para as versões antigas lerem.
+      'version': 1, 'srt': SrtCodec.write(transcription.cues),
+      'text': transcription.cues.map((cue) => cue.text).join(' '),
+      'cues': [for (final cue in transcription.cues) cue.toJson()],
+      'refined': transcription.refined, 'measuredWords': transcription.measuredWords,
+      if (look != null) ...{
+        'captionFont': look.font.name, 'captionStyle': look.style.name, 'captionPlace': look.place?.toText(),
+      },
       'audioPath': transcription.audioPath, 'modelPath': transcription.modelPath,
       'srtPath': transcription.srtPath, 'timeline': transcription.timeline.toJson(),
       'speech': [for (final range in transcription.speechRanges) range.toJson()],
@@ -244,11 +330,12 @@ class AutomaticEditorService {
 
   Future<File> renderEditedMp4({
     required String videoPath,
-    required String originalSrt,
+    required List<SubtitleCueData> cues,
     required String projectId,
     required EditTimeline timeline,
     required void Function(String stage) onStage,
-    CaptionFont font = CaptionFont.limpa,
+    CaptionLook look = const CaptionLook(),
+    List<TimeRange> speech = const [],
   }) async {
     _cancelRequested = false;
     if (timeline.keepRanges.isEmpty) throw StateError('O plano de edição não contém trechos de vídeo.');
@@ -269,9 +356,17 @@ class AutomaticEditorService {
     }
     final rate = pickFrameRate(videoStreams.first.getAverageFrameRate());
     timeline = timeline.snappedToFrames(rate.value);
-    final retimedCues = timeline.retimeCues(SrtCodec.parse(originalSrt));
-    final retimedSrt = File('${directory.path}/legendas_editadas.srt');
-    await retimedSrt.writeAsString(SrtCodec.write(retimedCues), flush: true);
+    final size = _displaySize(videoStreams.first);
+    final blocks = layoutCaptions(
+      cues: timeline.retimeCues([
+        for (final cue in cues)
+          cue.words.isNotEmpty ? cue : SubtitleCueData(start: cue.start, end: cue.end, text: cue.text,
+            words: spreadWords(splitWords(cue.text), cue.start, cue.end, speech)),
+      ]),
+      look: look, video: size, measure: measureCaption,
+    );
+    final captions = File('${directory.path}/legendas_editadas.ass');
+    await captions.writeAsString(writeAss(blocks, look, size), flush: true);
 
     final graph = StringBuffer();
     final segmentCount = timeline.keepRanges.length;
@@ -307,15 +402,12 @@ class AutomaticEditorService {
       graph.write('$inputs'
           'concat=n=${timeline.keepRanges.length}:v=1:a=0[vcat];');
     }
-    if (retimedCues.isEmpty) {
-      // O FFmpeg recusa um arquivo de legendas vazio e derruba o vídeo inteiro.
+    if (blocks.isEmpty) {
       graph.write('[vcat]null[vout]');
     } else {
-      final fonts = await _installFont(font);
-      final portrait = _isPortrait(videoStreams.first);
-      graph.write('[vcat]subtitles=filename=\'${_escapeFilterPath(retimedSrt.path)}\':charenc=UTF-8'
-          ':fontsdir=\'${_escapeFilterPath(fonts.path)}\''
-          ':force_style=\'${font.forceStyle(portrait: portrait)}\'[vout]');
+      final fonts = await _installFont(look.font);
+      graph.write('[vcat]subtitles=filename=\'${_escapeFilterPath(captions.path)}\''
+          ':fontsdir=\'${_escapeFilterPath(fonts.path)}\'[vout]');
     }
 
     final filterScript = File('${directory.path}/render_filter.txt');
@@ -388,7 +480,7 @@ class AutomaticEditorService {
   }
 
   /// O celular costuma gravar deitado e só anotar no arquivo que é para girar.
-  bool _isPortrait(StreamInformation stream) {
+  Size _displaySize(StreamInformation stream) {
     final width = stream.getWidth() ?? 0;
     final height = stream.getHeight() ?? 0;
     var rotation = 0.0;
@@ -399,7 +491,8 @@ class AutomaticEditorService {
       }
     }
     final sideways = (rotation.abs() % 180 - 90).abs() < 1;
-    return sideways ? width > height : height > width;
+    if (width <= 0 || height <= 0) return const Size(720, 1280);
+    return sideways ? Size(height.toDouble(), width.toDouble()) : Size(width.toDouble(), height.toDouble());
   }
 
   String _seconds(Duration duration) =>

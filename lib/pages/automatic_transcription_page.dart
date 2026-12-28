@@ -9,10 +9,13 @@ import 'package:video_player/video_player.dart';
 
 import '../services/automatic_editor_service.dart';
 import '../services/caption_fonts.dart';
+import '../services/caption_look.dart';
+import '../services/caption_words.dart';
 import '../services/device_bridge.dart';
 import '../services/edit_timeline.dart';
 import '../services/transcription_models.dart';
 import '../widgets/caption_font_picker.dart';
+import '../widgets/caption_stage.dart';
 import '../widgets/video_preview.dart';
 
 class AutomaticTranscriptionPage extends StatefulWidget {
@@ -37,6 +40,8 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
   static const _modelKey = 'transcription_model';
   static const _paceKey = 'cut_pace';
   static const _fontKey = 'caption_font';
+  static const _styleKey = 'caption_style';
+  static const _placeKey = 'caption_place';
 
   final _service = AutomaticEditorService();
   bool _busy = false;
@@ -45,15 +50,17 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
   String _stage = 'O vídeo será processado no próprio aparelho.';
   String? _error;
   AutomaticTranscription? _result;
-  List<SubtitleCueData> _cues = const [];
   File? _renderedMp4;
   VideoPlayerController? _previewController;
+  VideoPlayerController? _sourceController;
   double _progress = 0;
   TranscriptionModel _model = TranscriptionModel.grande;
   CutPace _pace = CutPace.normal;
-  CaptionFont _font = CaptionFont.limpa;
+  CaptionLook _look = const CaptionLook();
   Timer? _clockTimer;
   Duration _elapsed = Duration.zero;
+
+  List<SubtitleCueData> get _cues => _result?.cues ?? const [];
 
   @override
   void initState() {
@@ -69,6 +76,7 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
     }
     _clockTimer?.cancel();
     _previewController?.dispose();
+    _sourceController?.dispose();
     super.dispose();
   }
 
@@ -111,6 +119,26 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
     }
   }
 
+  /// Abre o vídeo original para a prévia da legenda. Se não abrir, a prévia fica
+  /// sobre um fundo liso.
+  Future<void> _loadSource() async {
+    if (_sourceController != null) return;
+    final controller = VideoPlayerController.file(File(widget.videoPath));
+    try {
+      await controller.initialize();
+    } on Object {
+      await controller.dispose();
+      return;
+    }
+    if (!mounted || _sourceController != null) {
+      await controller.dispose();
+      return;
+    }
+    setState(() => _sourceController = controller);
+    final first = _cues.isEmpty ? Duration.zero : _cues.first.start;
+    await controller.seekTo(first);
+  }
+
   Future<void> _clearRendered() async {
     final previous = _previewController;
     _previewController = null;
@@ -126,33 +154,30 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
           ? await AutomaticEditorService.recommendedModel()
           : TranscriptionModel.fromName(savedModel) ?? TranscriptionModel.grande;
       _pace = CutPace.fromName(prefs.getString(_paceKey));
-      _font = CaptionFont.fromName(prefs.getString(_fontKey));
+      _look = CaptionLook(
+        font: CaptionFont.fromName(prefs.getString(_fontKey)),
+        style: CaptionStyle.fromName(prefs.getString(_styleKey)),
+        place: CaptionPlace.fromText(prefs.getString(_placeKey)),
+      );
 
       final saved = await _service.loadProjectState(widget.projectId);
-      final timeline = saved?['timeline'];
-      if (saved != null && timeline is Map && mounted) {
-        final speech = saved['speech'];
+      if (saved != null && saved['timeline'] is Map && mounted) {
+        final project = AutomaticTranscription.fromState(saved);
         final path = saved['renderedVideoPath'] as String?;
-        final srt = saved['srt'] as String;
-        if (saved['pace'] != null) _pace = CutPace.fromName(saved['pace']);
-        setState(() {
-          _result = AutomaticTranscription(
-            srt: srt,
-            text: saved['text'] as String,
-            srtPath: saved['srtPath'] as String,
-            audioPath: saved['audioPath'] as String,
-            modelPath: saved['modelPath'] as String,
-            timeline: EditTimeline.fromJson(Map<String, dynamic>.from(timeline)),
-            speechRanges: [
-              if (speech is List)
-                for (final item in speech) TimeRange.fromJson(Map<String, dynamic>.from(item as Map)),
-            ],
-            pace: _pace,
+        if (saved['pace'] != null) _pace = project.pace;
+        if (saved['captionStyle'] != null) {
+          _look = CaptionLook(
+            font: CaptionFont.fromName(saved['captionFont']),
+            style: CaptionStyle.fromName(saved['captionStyle']),
+            place: CaptionPlace.fromText(saved['captionPlace']),
           );
-          _cues = SrtCodec.parse(srt);
+        }
+        setState(() {
+          _result = project;
           if (path != null && File(path).existsSync()) _renderedMp4 = File(path);
           _stage = 'Projeto recuperado.';
         });
+        unawaited(_loadSource());
         if (_renderedMp4 != null) await _loadPreview(_renderedMp4!);
       }
     } on Object catch (error) {
@@ -205,9 +230,10 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
       if (!mounted) return;
       setState(() {
         _result = result;
-        _cues = SrtCodec.parse(result.srt);
         _stage = 'Pronto. Confira o texto e gere o vídeo.';
       });
+      await _persist();
+      unawaited(_loadSource());
     } on Object catch (error) {
       if (mounted) {
         setState(() {
@@ -228,24 +254,12 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
 
   /// Guarda uma mudança de texto ou de corte. O vídeo já gerado sai da tela,
   /// porque deixou de corresponder ao que está aqui.
-  Future<void> _change({List<SubtitleCueData>? cues, EditTimeline? timeline, required String stage}) async {
-    final current = _result;
-    if (current == null) return;
-    final newCues = cues ?? _cues;
-    final updated = AutomaticTranscription(
-      srt: SrtCodec.write(newCues),
-      text: newCues.map((cue) => cue.text).join(' '),
-      srtPath: current.srtPath,
-      audioPath: current.audioPath,
-      modelPath: current.modelPath,
-      timeline: timeline ?? current.timeline,
-      speechRanges: current.speechRanges,
-      pace: _pace,
-    );
+  Future<void> _change({AutomaticTranscription? project, CaptionLook? look, required String stage}) async {
+    if (_result == null) return;
     final previous = _previewController;
     setState(() {
-      _result = updated;
-      _cues = newCues;
+      _result = project ?? _result;
+      _look = look ?? _look;
       _previewController = null;
       _renderedMp4 = null;
       _stage = stage;
@@ -259,7 +273,7 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
     if (result == null) return;
     try {
       await _service.saveProjectState(
-        projectId: widget.projectId, transcription: result, renderedVideoPath: _renderedMp4?.path,
+        projectId: widget.projectId, transcription: result, renderedVideoPath: _renderedMp4?.path, look: _look,
       );
     } on Object catch (error) {
       if (mounted) setState(() => _error = 'Não foi possível guardar a mudança: $error');
@@ -273,12 +287,14 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
     );
     if (edited == null || !mounted || edited == _cues[index].text) return;
     final cue = _cues[index];
+    final words = retimeWords(
+      cue.words.isNotEmpty ? cue.words : const [], edited, cue.start, cue.end, _result?.speechRanges ?? const []);
     await _change(
-      cues: [
+      project: _result?.copyWith(cues: [
         ..._cues.take(index),
-        if (edited.isNotEmpty) SubtitleCueData(start: cue.start, end: cue.end, text: edited),
+        if (words.isNotEmpty) SubtitleCueData(start: cue.start, end: cue.end, text: edited, words: words),
         ..._cues.skip(index + 1),
-      ],
+      ]),
       stage: edited.isEmpty ? 'Legenda apagada.' : 'Legenda corrigida.',
     );
   }
@@ -288,19 +304,43 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
     await _savePreference(_paceKey, pace.name);
     final result = _result;
     if (result == null || result.speechRanges.isEmpty) return;
+    if (!result.refined) return _refineCuts();
     await _change(
-      timeline: EditTimeline.fromSpeech(
+      project: result.copyWith(pace: pace, timeline: EditTimeline.fromSpeech(
         sourceDuration: widget.sourceDuration, speechRanges: result.speechRanges, pace: pace,
-      ),
+      )),
       stage: 'Cortes refeitos no ritmo ${pace.label.toLowerCase()}.',
     );
   }
 
-  Future<void> _setFont(CaptionFont font) async {
-    if (font == _font) return;
-    setState(() => _font = font);
-    await _savePreference(_fontKey, font.name);
-    if (_renderedMp4 != null) await _change(stage: 'Fonte trocada. Gere o vídeo de novo para ela aparecer.');
+  Future<void> _refineCuts() async {
+    final result = _result;
+    if (result == null || _busy || _rendering) return;
+    try {
+      final refined = await _service.refineCuts(result, sourceDuration: widget.sourceDuration, pace: _pace);
+      if (!mounted) return;
+      await _change(project: refined, stage: 'Cortes refeitos, agora sem as respirações.');
+    } on Object catch (error) {
+      if (mounted) setState(() => _error = _describe(error));
+    }
+  }
+
+  Future<void> _setLook({CaptionFont? font, CaptionStyle? style, CaptionPlace? place}) async {
+    final look = CaptionLook(
+      font: font ?? _look.font, style: style ?? _look.style, place: place ?? _look.place);
+    if (look.font == _look.font && look.style == _look.style && look.place == _look.place) return;
+    if (font != null) await _savePreference(_fontKey, font.name);
+    if (style != null) await _savePreference(_styleKey, style.name);
+    if (place != null) await _savePreference(_placeKey, place.toText());
+    if (!mounted) return;
+    await _change(look: look, stage: _renderedMp4 == null
+        ? 'Legenda ajustada.' : 'Legenda ajustada. Gere o vídeo de novo para ela aparecer.');
+  }
+
+  /// Os lugares prontos. O vídeo em pé e o deitado têm um embaixo diferente.
+  CaptionPlace get _bottom {
+    final aspect = _sourceController?.value.aspectRatio ?? 9 / 16;
+    return CaptionPlace.bottom(aspect < 1 ? const Size(9, 16) : const Size(16, 9));
   }
 
   Future<void> _restorePause(TimeRange pause) async {
@@ -317,7 +357,8 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
       }
     }
     await _change(
-      timeline: EditTimeline(sourceDuration: current.sourceDuration, keepRanges: merged),
+      project: _result?.copyWith(
+        timeline: EditTimeline(sourceDuration: current.sourceDuration, keepRanges: merged)),
       stage: 'Pausa mantida.',
     );
   }
@@ -325,6 +366,7 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
   Future<void> _renderMp4() async {
     final result = _result;
     if (result == null || _rendering || _busy) return;
+    await _sourceController?.pause();
     await _clearRendered();
     if (!mounted) return;
     setState(() {
@@ -335,10 +377,11 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
     try {
       final file = await _service.renderEditedMp4(
         videoPath: widget.videoPath,
-        originalSrt: result.srt,
+        cues: result.cues,
+        speech: result.speechRanges,
         projectId: widget.projectId,
         timeline: result.timeline,
-        font: _font,
+        look: _look,
         onStage: (value) {
           if (mounted) setState(() => _stage = value);
         },
@@ -386,7 +429,7 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
       '${(value.inMilliseconds / 1000).toStringAsFixed(1).replaceAll('.', ',')} s';
 
   Widget _choices<T>({
-    required String title, required String description, required List<T> values, required T selected,
+    required String title, String? description, required List<T> values, required T selected,
     required String Function(T) label, required ValueChanged<T>? onChanged,
   }) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
     Text(title, style: Theme.of(context).textTheme.titleMedium),
@@ -399,13 +442,16 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
           onSelected: onChanged == null ? null : (_) => onChanged(value),
         ),
     ]),
-    const SizedBox(height: 4),
-    Text(description, style: Theme.of(context).textTheme.bodySmall),
+    if (description != null) ...[
+      const SizedBox(height: 4),
+      Text(description, style: Theme.of(context).textTheme.bodySmall),
+    ],
   ]);
 
   @override
   Widget build(BuildContext context) {
     final result = _result;
+    final source = _sourceController;
     final busy = _busy || _rendering;
     final theme = Theme.of(context);
     final preview = _previewController;
@@ -479,7 +525,60 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
                       Chip(label: Text('${result.timeline.removedRanges.length} cortes')),
                       Chip(label: Text('${_formatSeconds(result.timeline.removedDuration)} a menos')),
                     ]),
+                    if (!result.refined && result.speechRanges.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      OutlinedButton.icon(
+                        onPressed: busy ? null : _refineCuts,
+                        icon: const Icon(Icons.content_cut),
+                        label: const Text('Refazer os cortes, tirando as respirações'),
+                      ),
+                    ],
                     const SizedBox(height: 16),
+                    Text('Aparência da legenda', style: theme.textTheme.titleLarge),
+                    const SizedBox(height: 4),
+                    const Text('Arraste a legenda com o dedo para mudar de lugar.'),
+                    const SizedBox(height: 8),
+                    CaptionStage(
+                      controller: source,
+                      cues: result.cues,
+                      speech: result.speechRanges,
+                      look: _look,
+                      onMoved: busy ? null : (place) => _setLook(place: place),
+                    ),
+                    const SizedBox(height: 12),
+                    _choices<CaptionPlace>(
+                      title: 'Lugar',
+                      values: [CaptionPlace.top, CaptionPlace.middle, _bottom],
+                      selected: _look.place ?? _bottom,
+                      label: (value) => value == CaptionPlace.top
+                          ? 'Em cima' : value == CaptionPlace.middle ? 'No meio' : 'Embaixo',
+                      onChanged: busy ? null : (place) => _setLook(place: place),
+                    ),
+                    const SizedBox(height: 12),
+                    _choices<CaptionStyle>(
+                      title: 'Estilo',
+                      description: _look.style.description,
+                      values: CaptionStyle.values,
+                      selected: _look.style,
+                      label: (value) => value.label,
+                      onChanged: busy ? null : (style) => _setLook(style: style),
+                    ),
+                    if (!result.measuredWords && _look.style != CaptionStyle.frase) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        'Neste projeto a hora de cada palavra é aproximada. Para ela acompanhar a fala '
+                        'certinho, toque em Refazer análise automática.',
+                        style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.tertiary),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    Text('Fonte', style: theme.textTheme.titleMedium),
+                    const SizedBox(height: 6),
+                    CaptionFontPicker(
+                      selected: _look.font,
+                      onChanged: busy ? null : (font) => _setLook(font: font),
+                    ),
+                    const SizedBox(height: 20),
                     Text('Texto das legendas', style: theme.textTheme.titleLarge),
                     const SizedBox(height: 4),
                     const Text('Toque numa legenda para corrigir.'),
@@ -495,14 +594,6 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
                           onTap: busy ? null : () => _editCue(index),
                         ),
                       ),
-                    const SizedBox(height: 16),
-                    Text('Fonte da legenda', style: theme.textTheme.titleLarge),
-                    const SizedBox(height: 8),
-                    CaptionFontPicker(
-                      selected: _font,
-                      sample: _cues.isEmpty ? 'Sua legenda aqui' : _cues.first.text,
-                      onChanged: busy ? null : _setFont,
-                    ),
                     const SizedBox(height: 16),
                     ExpansionTile(
                       tilePadding: EdgeInsets.zero,
