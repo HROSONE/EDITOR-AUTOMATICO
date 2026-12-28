@@ -1,18 +1,23 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:editor_automatico/services/automatic_editor_service.dart';
 import 'package:editor_automatico/services/caption_fonts.dart';
 import 'package:editor_automatico/services/caption_look.dart';
 import 'package:editor_automatico/services/caption_words.dart';
 import 'package:editor_automatico/services/edit_timeline.dart';
+import 'package:editor_automatico/services/narration_service.dart';
+import 'package:editor_automatico/services/speech_engine.dart';
 import 'package:ffmpeg_kit_flutter_new_video/ffmpeg_kit.dart';
 import 'package:ffmpeg_kit_flutter_new_video/ffprobe_kit.dart';
 import 'package:ffmpeg_kit_flutter_new_video/return_code.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:video_player/video_player.dart';
 
 /// Gera um vídeo em pé, corta, põe legenda em cada fonte e confere o resultado.
+/// Depois faz o mesmo com uma narração só de áudio.
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
@@ -97,4 +102,44 @@ void main() {
     final animated = seen[CaptionStyle.animada]!;
     expect(animated.last.white, greaterThan(animated.first.white * 1.5), reason: '$animated');
   }, timeout: const Timeout(Duration(minutes: 8)));
+
+  testWidgets('corta as pausas de uma narração e o áudio pronto toca', (tester) async {
+    final folder = (await getTemporaryDirectory()).path;
+    // Um tom por segundo, cada um diferente: 200, 400, 600… até 6 segundos.
+    await ffmpeg("-y -f lavfi -i aevalsrc='0.3*sin(2*PI*200*(1+floor(t))*t)':s=48000:d=6 -c:a aac $folder/narracao.m4a");
+    const speech = [
+      TimeRange(Duration(milliseconds: 1100), Duration(milliseconds: 1900)),
+      TimeRange(Duration(milliseconds: 4100), Duration(milliseconds: 4900)),
+    ];
+    final narration = await NarrationService().finish(
+      const Narration(speech: speech, pace: CutPace.normal,
+        timeline: EditTimeline(sourceDuration: Duration(seconds: 6), keepRanges: speech)),
+      audioPath: '$folder/narracao.m4a', projectId: 'teste_narracao', title: "Minha 'fala'.m4a", onStage: (_) {},
+    );
+    expect(narration.finishedPath, endsWith("Minha 'fala' - pronta.m4a"));
+
+    // Conta as voltas da onda para saber qual tom ficou em cada parte.
+    await ffmpeg('-y -i ${quoteArgument(narration.finishedPath!)} -ac 1 -ar 16000 -f s16le $folder/pronta.raw');
+    final sound = Int16List.sublistView(await File('$folder/pronta.raw').readAsBytes());
+    expect(sound.length / 16000, closeTo(1.6, 0.05));
+    double tone(double from) {
+      var crossings = 0;
+      final first = (from * 16000).round();
+      for (var i = first; i < first + 8000; i++) {
+        if ((sound[i] < 0) != (sound[i + 1] < 0)) crossings++;
+      }
+      return crossings.toDouble();
+    }
+    expect(tone(0.15), closeTo(400, 10));
+    expect(tone(0.95), closeTo(1000, 10));
+
+    final player = VideoPlayerController.file(File(narration.finishedPath!));
+    await player.initialize();
+    expect(player.value.duration.inMilliseconds, closeTo(1600, 60));
+    await player.play();
+    await Future<void>.delayed(const Duration(seconds: 1));
+    expect(await player.position, greaterThan(const Duration(milliseconds: 200)));
+    await player.dispose();
+    expect((await NarrationService().load('teste_narracao'))?.toJson(), narration.toJson());
+  });
 }
