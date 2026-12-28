@@ -222,6 +222,15 @@ void main() {
     expect(planListening(Float32List(0), const [], const []), isEmpty);
   });
 
+  test('a palavra depois de uma pausa fica com a frase dela', () {
+    final cue = RecognizedCue(start: ms(1000), end: ms(4500), text: 'fim. Ele tapou', confidence: 0.8, words: [
+      CaptionWord(start: ms(1000), end: ms(1500), text: 'fim.'), CaptionWord(start: ms(1500), end: ms(3200), text: 'Ele'),
+      CaptionWord(start: ms(3200), end: ms(4500), text: 'tapou'),
+    ]);
+    expect(cuesWithin([cue], range(2950, 5000)).single.text, 'Ele tapou');
+    expect(cuesOutside([cue], [range(2950, 5000)]).single.text, 'fim.');
+  });
+
   test('uma legenda que atravessa a emenda é dividida em duas', () {
     final listening = Listening()..add([range(1000, 3000), range(9000, 12000)]);
     final cues = listening.toSource([

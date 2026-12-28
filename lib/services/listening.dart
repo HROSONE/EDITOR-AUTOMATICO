@@ -310,15 +310,17 @@ Duration _later(Duration a, Duration b) => a > b ? a : b;
 
 /// Só as palavras faladas dentro de [range].
 List<RecognizedCue> cuesWithin(List<RecognizedCue> cues, TimeRange range) =>
-    _pick(cues, (middle) => middle >= range.start && middle < range.end);
+    _pick(cues, (point) => point >= range.start && point < range.end);
 
 /// As palavras fora de todos os [ranges].
 List<RecognizedCue> cuesOutside(List<RecognizedCue> cues, Iterable<TimeRange> ranges) =>
-    _pick(cues, (middle) => !ranges.any((range) => middle >= range.start && middle < range.end));
+    _pick(cues, (point) => !ranges.any((range) => point >= range.start && point < range.end));
 
-List<RecognizedCue> _pick(List<RecognizedCue> cues, bool Function(Duration middle) test) => [
+/// Depois de uma pausa, o Whisper conta a pausa como começo da palavra. O fim é
+/// certeiro, então vale um ponto perto dele.
+List<RecognizedCue> _pick(List<RecognizedCue> cues, bool Function(Duration point) test) => [
   for (final cue in cues)
-    if ([for (final word in cue.words) if (test((word.start + word.end) ~/ 2)) word] case final words when words.isNotEmpty)
+    if ([for (final word in cue.words) if (test(_later((word.start + word.end) ~/ 2, word.end - const Duration(milliseconds: 200)))) word] case final words when words.isNotEmpty)
       words.length == cue.words.length ? cue : RecognizedCue(start: words.first.start, end: words.last.end,
         text: words.map((word) => word.text).join(' '), confidence: cue.confidence, words: words),
 ];
