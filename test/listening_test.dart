@@ -12,12 +12,15 @@ TimeRange range(int start, int end) => TimeRange(ms(start), ms(end));
 
 /// Uma gravação em que cada frase de [phrases] soa na hora dela.
 class Recording {
-  Recording(this.length, this.phrases, {this.unheard = const {}});
+  Recording(this.length, this.phrases, {this.unheard = const {}, this.misheard = const {}});
   final int length;
   final List<(int, int, String)> phrases;
 
   /// Frases que o Whisper de mentira pula na primeira escuta.
   final Set<String> unheard;
+
+  /// O que ele escreve errado na primeira escuta.
+  final Map<String, String> misheard;
   final heard = <String>[];
 
   List<TimeRange> get speech => [for (final (start, end, _) in phrases) range(start, end)];
@@ -54,9 +57,10 @@ class Recording {
         heard.add(text);
         continue;
       }
+      final written = heard.contains(text) ? text : misheard[text] ?? text;
       heard.add(text);
-      cues.add(RecognizedCue(start: ms(start ~/ 16), end: ms(i ~/ 16), text: text, confidence: 0.9,
-        words: spreadWords(splitWords(text), ms(start ~/ 16), ms(i ~/ 16), const [])));
+      cues.add(RecognizedCue(start: ms(start ~/ 16), end: ms(i ~/ 16), text: written, confidence: 0.9,
+        words: spreadWords(splitWords(written), ms(start ~/ 16), ms(i ~/ 16), const [])));
     }
     return cues;
   }
@@ -172,6 +176,25 @@ void main() {
     ]);
     expect(recording.heard.where((text) => text == 'todos os guardas'), hasLength(greaterThan(1)));
     expect(heard.cues.map((cue) => cue.text), isNot(contains('todos os guardas')));
+  });
+
+  test('uma tentativa escrita diferente quando separada sai ao ser ouvida junto', () async {
+    final recording = Recording(20000, [
+      (1000, 2500, 'Ele tapou o nariz.'), (3200, 6000, 'Ele tapou o nariz e fechou a boca.'), (9000, 12000, 'E passou.'),
+    ], misheard: {'Ele tapou o nariz.': 'É um nada de conforto.'});
+    final heard = await recording.hearAll([restart(recording, 0, 1)]);
+    expect(heard.retakes.single.text, 'Ele tapou o nariz.');
+    expect(heard.cues.map((cue) => cue.text), ['Ele tapou o nariz e fechou a boca.', 'E passou.']);
+  });
+
+  test('a primeira de três tentativas também sai, mesmo mal escrita', () async {
+    final recording = Recording(20000, [
+      (1000, 2500, 'Ele tapou o nariz.'), (3200, 5000, 'Ele tapou o nariz e fechou'),
+      (6000, 9000, 'Ele tapou o nariz e fechou a boca.'),
+    ], misheard: {'Ele tapou o nariz.': 'É um nada de conforto.'});
+    final heard = await recording.hearAll([restart(recording, 0, 1), restart(recording, 1, 2)]);
+    expect(heard.retakes.map((retake) => retake.text), ['Ele tapou o nariz.', 'Ele tapou o nariz e fechou']);
+    expect(heard.cues.map((cue) => cue.text), ['Ele tapou o nariz e fechou a boca.']);
   });
 
   test('uma fala sem pausa vai inteira, e uma longa é dividida na pausa maior', () {
