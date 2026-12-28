@@ -11,7 +11,7 @@ import 'edit_timeline.dart';
 /// O som é PCM mono de 16 kHz, de -1 a 1.
 List<TimeRange> refineSpeech(Float32List samples, List<TimeRange> speech) {
   if (speech.isEmpty || samples.length < _hop * 20) return speech;
-  final levels = _levels(samples);
+  final levels = soundLevels(samples);
   final sorted = [...levels]..sort();
   double percentile(double p) => sorted[(p * (sorted.length - 1)).round()];
 
@@ -63,7 +63,7 @@ const _hopTime = Duration(milliseconds: 10);
 int _frame(Duration time) => time.inMilliseconds ~/ 10;
 
 /// Volume, em decibéis, de janelas de 20 ms a cada 10 ms.
-Float64List _levels(Float32List samples) {
+Float64List soundLevels(Float32List samples) {
   final energy = Float64List(samples.length ~/ _hop);
   for (var i = 0; i < energy.length; i++) {
     var mean = 0.0;

@@ -77,7 +77,7 @@ class _RetakesSectionState extends State<RetakesSection> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final removed = widget.retakes.where((retake) => retake.removed).length;
-    final doubts = widget.retakes.where((retake) => !retake.removed && !retake.sure).length;
+    final doubts = widget.retakes.where((retake) => retake.removed && !retake.sure).length;
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Text('Frases repetidas', style: theme.textTheme.titleLarge),
       const SizedBox(height: 4),
@@ -85,8 +85,9 @@ class _RetakesSectionState extends State<RetakesSection> {
         if (widget.retakes.isEmpty) 'Não achei nenhuma frase falada de novo.',
         if (removed == 1) 'Tirei 1 frase que você falou de novo depois. Ficou a última.',
         if (removed > 1) 'Tirei $removed frases que você falou de novo depois. Ficou sempre a última.',
-        if (doubts > 0) 'Fiquei na dúvida em $doubts e não cortei: você decide.',
-        if (widget.retakes.isNotEmpty && removed + doubts == 0) 'Todas foram mantidas.',
+        if (doubts == 1) removed == 1 ? 'Fiquei na dúvida nela: confira.' : 'Em 1 delas fiquei na dúvida: confira.',
+        if (doubts > 1) 'Em $doubts delas fiquei na dúvida: confira.',
+        if (widget.retakes.isNotEmpty && removed == 0) 'Todas foram mantidas.',
       ].join(' ')),
       const SizedBox(height: 6),
       for (final (index, retake) in widget.retakes.indexed)
@@ -104,7 +105,7 @@ class _RetakesSectionState extends State<RetakesSection> {
               decoration: retake.removed ? TextDecoration.lineThrough : null)),
             subtitle: Text(
               '${formatTenths(retake.range.start)}  '
-              '${retake.removed ? 'Cortada. Ficou' : retake.sure ? 'Mantida. Depois vem' : 'Na dúvida. Depois vem'}: '
+              '${!retake.removed ? 'Mantida. Depois vem' : retake.sure ? 'Cortada. Ficou' : 'Cortada na dúvida. Ficou'}: '
               '“${retake.again}”',
               maxLines: 3, overflow: TextOverflow.ellipsis,
             ),

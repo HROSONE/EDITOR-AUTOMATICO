@@ -50,7 +50,7 @@ class _Player extends VideoPlayerPlatform {
 final drawings = Platform.environment['DESENHOS'];
 
 Retake retake(int start, int end, String text, String again, {bool sure = true}) => Retake(
-  range: TimeRange(ms(start), ms(end)), again: again, sure: sure, removed: sure,
+  range: TimeRange(ms(start), ms(end)), again: again, sure: sure, removed: true,
   cues: [SubtitleCueData.fromWords(spreadWords(splitWords(text), ms(start), ms(end), const []))]);
 
 void main() {
@@ -91,8 +91,9 @@ void main() {
       ))),
     )));
 
-    expect(find.textContaining('Tirei 1 frase'), findsOneWidget);
-    expect(find.textContaining('na dúvida em 1'), findsOneWidget);
+    expect(find.textContaining('Tirei 2 frases'), findsOneWidget);
+    expect(find.textContaining('Em 1 delas fiquei na dúvida'), findsOneWidget);
+    expect(find.textContaining('Cortada na dúvida. Ficou'), findsOneWidget);
     expect(find.textContaining('Cortada. Ficou: “Ele tapou o nariz e fechou a boca.”'), findsOneWidget);
     if (drawings != null) {
       await tester.runAsync(() async {
@@ -115,10 +116,14 @@ void main() {
     expect(player.log.last, 'para');
     expect(find.byTooltip('Parar'), findsNothing);
 
-    await tester.tap(find.text('Manter'));
+    await tester.tap(find.text('Manter').first);
     await tester.pump();
     expect(taps.last, (0, false));
     expect(find.textContaining('Mantida. Depois vem'), findsOneWidget);
+    await tester.tap(find.text('Manter'));
+    await tester.pump();
+    expect(taps.last, (1, false));
+    expect(find.textContaining('Todas foram mantidas'), findsOneWidget);
     await tester.tap(find.text('Tirar').last);
     await tester.pump();
     expect(taps.last, (1, true));

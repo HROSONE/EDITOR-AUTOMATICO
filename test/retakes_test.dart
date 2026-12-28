@@ -158,7 +158,8 @@ void main() {
     final kept = cut.withRetake(0, removed: false);
     expect(kept.timeline.keepRanges, [range(950, 2080), range(2950, 4080), range(4950, 7080), range(7950, 9080)]);
     expect(text(kept), 'Um espirro. Ele tapou o nariz. Ele tapou o nariz e a boca. E fim.');
-    expect(jsonEncode(kept.withRetake(0, removed: true).toJson()), jsonEncode(cut.toJson()));
+    expect(jsonEncode(kept.withRetake(0, removed: true).toJson()),
+      jsonEncode(cut.toJson()).replaceFirst('"chosen":false', '"chosen":true'));
   });
 
   test('a escolha continua ao mudar o ritmo, salvar, abrir e transcrever de novo', () {
@@ -181,11 +182,26 @@ void main() {
     expect(result.timeline.keepRanges, [range(950, 2080), range(4950, 9080)]);
   });
 
-  test('na dúvida nada é cortado, mas dá para tirar com um toque', () {
-    final result = narration(recognition(first: 'Ele logo tapou a cara, o nariz'));
+  test('na dúvida também corta, e volta com um toque', () {
+    final doubt = recognition(first: 'Ele logo tapou a cara, o nariz');
+    final result = narration(doubt);
     expect(result.retakes!.single.sure, isFalse);
-    expect(result.timeline.keepRanges, hasLength(4));
-    expect(result.withRetake(0, removed: true).timeline.keepRanges, hasLength(3));
+    expect(result.timeline.keepRanges, hasLength(3));
+    final kept = result.withRetake(0, removed: false);
+    expect(kept.timeline.keepRanges, hasLength(4));
+    expect(kept.withRecognition(doubt).timeline.keepRanges, hasLength(4));
+  });
+
+  test('uma dúvida que a versão 0.8.0 só mostrou sai ao transcrever de novo', () {
+    final doubt = recognition(first: 'Ele logo tapou a cara, o nariz');
+    final json = {...narration(doubt).withRetake(0, removed: false).toJson()};
+    json['retakes'] = [
+      for (final item in json['retakes']! as List) {...item as Map<String, Object>}..remove('chosen'),
+    ];
+    final old = Narration.fromJson(jsonDecode(jsonEncode(json)) as Map<String, dynamic>);
+    expect(old.retakes!.single.removed, isFalse);
+    expect(old.timeline.keepRanges, hasLength(4));
+    expect(old.withRecognition(doubt).timeline.keepRanges, hasLength(3));
   });
 
   test('um corte no meio de uma fala não come o que vem antes', () {
@@ -193,16 +209,6 @@ void main() {
     final timeline = EditTimeline.fromSpeech(sourceDuration: ms(8000), speechRanges: joined)
       .withoutRetake(range(3000, 5000), joined, CutPace.normal);
     expect(timeline.keepRanges, [range(950, 3000), range(4950, 7080)]);
-  });
-
-  test('silenciar não muda a duração nem o resto do som', () {
-    final samples = Float32List.fromList(List.filled(16000, 0.5));
-    final result = silence(samples, [range(250, 500), range(900, 2000)]);
-    expect(result, hasLength(16000));
-    expect(result[3999], 0.5);
-    expect(result[6000], 0);
-    expect(result[8001], 0.5);
-    expect(samples[6000], 0.5);
   });
 
   test('projetos de vídeo guardam as repetições, e os antigos abrem sem elas', () {

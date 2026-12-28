@@ -8,7 +8,7 @@ import 'sound_print.dart';
 /// Uma frase que foi falada de novo logo depois: a tentativa que veio antes.
 class Retake {
   const Retake({required this.range, required this.cues, required this.again,
-    required this.sure, required this.removed});
+    required this.sure, required this.removed, this.chosen = false});
 
   factory Retake.fromJson(Map<String, dynamic> json) => Retake(
     range: TimeRange.fromJson(json),
@@ -18,6 +18,8 @@ class Retake {
     again: json['again'] as String,
     sure: json['sure'] == true,
     removed: json['removed'] == true,
+    // A versão 0.8.0 não anotava isto e não cortava na dúvida.
+    chosen: json['chosen'] as bool? ?? (json['sure'] == true) != (json['removed'] == true),
   );
 
   static List<Retake> listFromJson(Object? json) => [
@@ -34,18 +36,22 @@ class Retake {
   /// O que foi dito no lugar dela.
   final String again;
 
-  /// Falso quando o app ficou na dúvida. Nesse caso ele só mostra e não corta.
+  /// Falso quando o app ficou na dúvida. Ele corta também, mas avisa.
   final bool sure;
   final bool removed;
 
+  /// A pessoa tocou em Manter ou em Tirar.
+  final bool chosen;
+
   String get text => cues.map((cue) => cue.text).join(' ');
 
-  Retake copyWith({List<SubtitleCueData>? cues, bool? removed}) => Retake(
-    range: range, cues: cues ?? this.cues, again: again, sure: sure, removed: removed ?? this.removed);
+  Retake copyWith({List<SubtitleCueData>? cues, bool? removed, bool? chosen}) => Retake(
+    range: range, cues: cues ?? this.cues, again: again, sure: sure, removed: removed ?? this.removed,
+    chosen: chosen ?? this.chosen);
 
   Map<String, Object> toJson() => {
     ...range.toJson(), 'cues': [for (final cue in cues) cue.toJson()],
-    'again': again, 'sure': sure, 'removed': removed,
+    'again': again, 'sure': sure, 'removed': removed, 'chosen': chosen,
   };
 }
 
@@ -261,22 +267,6 @@ int _edits(String a, String b) {
   return row.last;
 }
 
-/// O som sem as tentativas, com a mesma duração, para as horas das palavras não
-/// mudarem. Sem elas o Whisper não mistura as duas vezes.
-Float32List silence(Float32List samples, Iterable<TimeRange> ranges) {
-  const fade = 80;
-  final result = Float32List.fromList(samples);
-  for (final range in ranges) {
-    final from = min(samples.length, range.start.inMilliseconds * 16);
-    final to = min(samples.length, range.end.inMilliseconds * 16);
-    for (var i = from; i < to; i++) {
-      final edge = min(i - from, to - 1 - i);
-      result[i] = edge < fade ? samples[i] * (1 - edge / fade) : 0;
-    }
-  }
-  return result;
-}
-
 /// Junta os lugares em que o som recomeça com o que foi ouvido em cada um, e fica
 /// com os que o texto confirma. As horas de [heard] são as da gravação.
 List<Retake> retakesFrom(List<Restart> restarts, Map<TimeRange, List<RecognizedCue>> heard) {
@@ -289,8 +279,8 @@ List<Retake> retakesFrom(List<Restart> restarts, Map<TimeRange, List<RecognizedC
     final verdict = judgeRetake(
       splitWords([for (final cue in first) cue.text].join(' ')), splitWords(again), pause: restart.pause);
     if (verdict == RetakeVerdict.no) continue;
-    final sure = verdict == RetakeVerdict.sure;
-    result.add(Retake(range: range, cues: first, again: again, sure: sure, removed: sure));
+    // Na dúvida também sai: ela fica na lista e volta com um toque.
+    result.add(Retake(range: range, cues: first, again: again, sure: verdict == RetakeVerdict.sure, removed: true));
   }
   return result;
 }
@@ -303,12 +293,17 @@ List<SubtitleCueData> visibleCues(List<SubtitleCueData> cues, List<Retake> retak
 ]..sort((a, b) => a.start.compareTo(b.start));
 
 /// Mantém o que a pessoa já tinha decidido sobre as mesmas repetições.
-List<Retake> keepChoices(List<Retake> fresh, List<Retake> old) => [
-  for (final retake in fresh)
-    retake.copyWith(removed: old.where((o) =>
-      (o.range.start - retake.range.start).abs() < const Duration(milliseconds: 200) &&
-      (o.range.end - retake.range.end).abs() < const Duration(milliseconds: 200)).firstOrNull?.removed),
-];
+List<Retake> keepChoices(List<Retake> fresh, List<Retake> old) {
+  bool near(Duration a, Duration b) => (a - b).abs() < const Duration(milliseconds: 200);
+  return [
+    for (final retake in fresh)
+      if (old.where((o) => o.chosen && near(o.range.start, retake.range.start) && near(o.range.end, retake.range.end))
+          .firstOrNull case final o?)
+        retake.copyWith(removed: o.removed, chosen: true)
+      else
+        retake,
+  ];
+}
 
 extension RetakeCuts on EditTimeline {
   /// O mesmo plano sem a tentativa em [range].
@@ -391,7 +386,7 @@ RetakeState switchRetake(RetakeState state, int index,
     cues: cues,
     retakes: [
       for (final (i, item) in state.retakes.indexed)
-        i == index ? item.copyWith(removed: removed, cues: own.isEmpty ? retake.cues : own) : item,
+        i == index ? item.copyWith(removed: removed, chosen: true, cues: own.isEmpty ? retake.cues : own) : item,
     ],
   );
 }

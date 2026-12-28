@@ -11,6 +11,7 @@ import 'package:whisper_cpp_flutter_plus/whisper_cpp_flutter_plus.dart';
 import 'caption_words.dart';
 import 'device_bridge.dart';
 import 'edit_timeline.dart';
+import 'listening.dart';
 import 'retakes.dart';
 import 'speech_refiner.dart';
 import 'transcription_models.dart';
@@ -137,53 +138,38 @@ class SpeechEngine {
       final samples = await WhisperAudio.readWav(wav);
       if (_cancelled) throw StateError('Processamento cancelado.');
       if (precise) await attempts.writeAsString('${unfinished + 1}', flush: true);
-      final List<Retake> retakes;
-      final List<RecognizedCue> cues;
+      final Heard heard;
       try {
-        retakes = await _findRetakes(engine, samples, speech, onStage, onProgress);
-        onStage('Transcrevendo em português. Pode levar alguns minutos, deixe o app aberto.');
-        onProgress(0);
-        cues = await _listen(engine, retakes.isEmpty ? samples : silence(samples, retakes.map((r) => r.range)), onProgress);
+        onStage('Procurando frases faladas de novo…');
+        final restarts = await _findRestarts(samples, speech);
+        if (_cancelled) throw StateError('Processamento cancelado.');
+        final loaded = engine;
+        heard = await hear(samples, speech, restarts, onProgress: onProgress,
+          onPart: (part, parts) => onStage('Transcrevendo em português${parts > 1 ? ', parte $part de $parts' : ''}. '
+            'Pode levar alguns minutos, deixe o app aberto.'),
+          listen: (sound, onProgress) => _listen(loaded, sound, onProgress));
       } finally {
         if (precise && await attempts.exists()) await attempts.delete();
       }
-      return Recognition(modelPath: modelFile.path, measuredWords: precise, cues: cues, retakes: retakes);
+      return Recognition(modelPath: modelFile.path, measuredWords: precise,
+        cues: heard.cues, retakes: heard.retakes);
     } finally {
       engine?.dispose();
     }
   }
 
-  /// Transcreve só os pedaços em que o som recomeça igual e confere pelo texto.
-  Future<List<Retake>> _findRetakes(WhisperEngine engine, Float32List samples, List<TimeRange> speech,
-    StageCallback onStage, ProgressCallback onProgress) async {
-    onStage('Procurando frases faladas de novo…');
-    final restarts = await _findRestarts(samples, speech);
-    if (_cancelled) throw StateError('Processamento cancelado.');
-    // A segunda vez de uma repetição pode ser a primeira da próxima.
-    final heard = <TimeRange, List<RecognizedCue>>{};
-    final pieces = {for (final restart in restarts) ...[restart.first, restart.again]};
-    for (final (index, piece) in pieces.indexed) {
-      onStage('Conferindo frases faladas de novo: ${index + 1} de ${pieces.length}');
-      onProgress(index / pieces.length);
-      const margin = Duration(milliseconds: 100);
-      final from = piece.start > margin ? piece.start - margin : Duration.zero;
-      final last = (piece.end + margin).inMilliseconds * 16;
-      final sound = Float32List.sublistView(
-        samples, from.inMilliseconds * 16, last < samples.length ? last : samples.length);
-      heard[piece] = [for (final cue in await _listen(engine, sound, null)) cue.shifted(from)];
-    }
-    return retakesFrom(restarts, heard);
-  }
-
-  Future<List<RecognizedCue>> _listen(WhisperEngine engine, Float32List samples, ProgressCallback? onProgress) async {
+  Future<List<RecognizedCue>> _listen(WhisperEngine engine, Float32List samples, ProgressCallback onProgress) async {
     final task = engine.transcribe(samples, options: const TranscribeOptions(
       language: 'pt', tokenTimestamps: true, threads: 4, noContext: true,
       // Trechos curtos, que cabem em duas linhas na tela em pé.
       maxSegmentLength: 42, splitOnWord: true, suppressNonSpeechTokens: true,
+      // Um começo bem pontuado: sem ele, o Whisper às vezes escreve a escuta
+      // inteira sem maiúscula, vírgula nem ponto.
+      initialPrompt: 'Olá. Tudo bem? Então, vamos lá.',
     ));
     _task = task;
     final subscription = task.progress.listen((value) {
-      if (!_cancelled) onProgress?.call((value / 100).clamp(0.0, 1.0).toDouble());
+      if (!_cancelled) onProgress((value / 100).clamp(0.0, 1.0).toDouble());
     });
     final WhisperResult result;
     try {
