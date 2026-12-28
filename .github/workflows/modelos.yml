@@ -8,6 +8,7 @@ on:
     paths:
       - lib/services/transcription_models.dart
       - .github/workflows/modelos.yml
+      - tool/teste_do_motor/**
   workflow_dispatch:
 
 permissions:
@@ -15,7 +16,7 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -37,17 +38,21 @@ jobs:
               print(name, total, digest.hexdigest())
               assert (total, digest.hexdigest()) == (size, sha), f'{name} não confere'
           PY
-      - name: Transcribe a Portuguese sample on ARM
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.47.9
+          cache: true
+      - name: Transcribe a Portuguese sample with the app's engine
         run: |
-          sudo apt-get update -q && sudo apt-get install -yq espeak-ng ffmpeg > /dev/null
+          sudo apt-get update -q && sudo apt-get install -yq espeak-ng ffmpeg ninja-build > /dev/null
           text='Um homem segurou um espirro e rasgou a própria garganta. Ele tapou o nariz, fechou a boca e a pressão não teve para onde ir. Os médicos disseram que isso é raro, mas pode acontecer com qualquer pessoa.'
           espeak-ng -v pt-br -s 150 -w /tmp/fala.wav "$text"
           ffmpeg -v error -i /tmp/fala.wav -ar 16000 -ac 1 /tmp/fala16.wav
-          git clone -q --depth 1 https://github.com/ggml-org/whisper.cpp /tmp/whisper
-          cmake -S /tmp/whisper -B /tmp/whisper/b -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=OFF -DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16 > /dev/null
-          cmake --build /tmp/whisper/b -j4 --target whisper-cli > /dev/null
-          for model in ggml-*.bin; do
-            echo "== $model"
-            /tmp/whisper/b/bin/whisper-cli -m $model -f /tmp/fala16.wav -l pt -t 4 -ml 42 -sow -nf 2> /tmp/log
-            grep -E 'total time|encode time' /tmp/log
-          done
+          flutter pub get --enforce-lockfile > /dev/null
+          plugin=$(ls -d ~/.pub-cache/hosted/pub.dev/whisper_cpp_flutter_plus-*)
+          cmake -S android_config/motor_rapido -B /tmp/motor -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF -DPLUGIN_ROOT="$plugin" > /dev/null
+          cmake --build /tmp/motor --target whisper_flutter > /dev/null
+          LD_PRELOAD=$(find /tmp/motor -name libwhisper_rapido.so) \
+            flutter test --no-pub -r expanded tool/teste_do_motor/motor_test.dart
