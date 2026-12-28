@@ -252,6 +252,20 @@ class EditTimeline {
     return EditTimeline(sourceDuration: sourceDuration, keepRanges: merged);
   }
 
+  /// O mesmo plano, com [extra] de volta.
+  EditTimeline keeping(TimeRange extra) {
+    final merged = <TimeRange>[];
+    for (final range in [...keepRanges, extra]..sort((a, b) => a.start.compareTo(b.start))) {
+      if (merged.isEmpty || range.start > merged.last.end) {
+        merged.add(range);
+      } else {
+        final previous = merged.removeLast();
+        merged.add(TimeRange(previous.start, range.end > previous.end ? range.end : previous.end));
+      }
+    }
+    return EditTimeline(sourceDuration: sourceDuration, keepRanges: merged);
+  }
+
   Duration mapToOutput(Duration sourceTime) {
     if (keepRanges.isEmpty) return Duration.zero;
     var offset = Duration.zero;

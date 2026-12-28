@@ -13,9 +13,11 @@ import '../services/caption_look.dart';
 import '../services/caption_words.dart';
 import '../services/device_bridge.dart';
 import '../services/edit_timeline.dart';
+import '../services/speech_engine.dart';
 import '../services/transcription_models.dart';
 import '../widgets/caption_font_picker.dart';
 import '../widgets/caption_stage.dart';
+import '../widgets/edit_widgets.dart';
 import '../widgets/video_preview.dart';
 
 class AutomaticTranscriptionPage extends StatefulWidget {
@@ -151,7 +153,7 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
       final prefs = await SharedPreferences.getInstance();
       final savedModel = prefs.getString(_modelKey);
       _model = savedModel == null
-          ? await AutomaticEditorService.recommendedModel()
+          ? await SpeechEngine.recommendedModel()
           : TranscriptionModel.fromName(savedModel) ?? TranscriptionModel.grande;
       _pace = CutPace.fromName(prefs.getString(_paceKey));
       _look = CaptionLook(
@@ -346,19 +348,8 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
   Future<void> _restorePause(TimeRange pause) async {
     final current = _result?.timeline;
     if (current == null) return;
-    final ranges = [...current.keepRanges, pause]..sort((a, b) => a.start.compareTo(b.start));
-    final merged = <TimeRange>[];
-    for (final range in ranges) {
-      if (merged.isEmpty || range.start > merged.last.end) {
-        merged.add(range);
-      } else {
-        final previous = merged.removeLast();
-        merged.add(TimeRange(previous.start, range.end > previous.end ? range.end : previous.end));
-      }
-    }
     await _change(
-      project: _result?.copyWith(
-        timeline: EditTimeline(sourceDuration: current.sourceDuration, keepRanges: merged)),
+      project: _result?.copyWith(timeline: current.keeping(pause)),
       stage: 'Pausa mantida.',
     );
   }
@@ -418,36 +409,6 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
       text: 'Legendas sincronizadas: ${widget.title}');
   }
 
-  String _formatTime(Duration value) {
-    final m = value.inMinutes.toString().padLeft(2, '0');
-    final s = (value.inSeconds % 60).toString().padLeft(2, '0');
-    final tenth = (value.inMilliseconds % 1000) ~/ 100;
-    return '$m:$s,$tenth';
-  }
-
-  String _formatSeconds(Duration value) =>
-      '${(value.inMilliseconds / 1000).toStringAsFixed(1).replaceAll('.', ',')} s';
-
-  Widget _choices<T>({
-    required String title, String? description, required List<T> values, required T selected,
-    required String Function(T) label, required ValueChanged<T>? onChanged,
-  }) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-    Text(title, style: Theme.of(context).textTheme.titleMedium),
-    const SizedBox(height: 6),
-    Wrap(spacing: 8, children: [
-      for (final value in values)
-        ChoiceChip(
-          label: Text(label(value)),
-          selected: value == selected,
-          onSelected: onChanged == null ? null : (_) => onChanged(value),
-        ),
-    ]),
-    if (description != null) ...[
-      const SizedBox(height: 4),
-      Text(description, style: Theme.of(context).textTheme.bodySmall),
-    ],
-  ]);
-
   @override
   Widget build(BuildContext context) {
     final result = _result;
@@ -463,7 +424,7 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
             : ListView(
                 padding: const EdgeInsets.all(18),
                 children: [
-                  _choices<TranscriptionModel>(
+                  ChoiceRow<TranscriptionModel>(
                     title: 'Transcrição',
                     description: _model.description,
                     values: TranscriptionModel.values,
@@ -478,7 +439,7 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
                   // Projetos da versão antiga não guardaram as falas, então não
                   // dá para refazer os cortes deles sem analisar de novo.
                   if (result == null || result.speechRanges.isNotEmpty) ...[
-                    _choices<CutPace>(
+                    ChoiceRow<CutPace>(
                       title: 'Ritmo dos cortes',
                       description: _pace.description,
                       values: CutPace.values,
@@ -523,7 +484,7 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
                     Wrap(spacing: 8, runSpacing: 8, children: [
                       Chip(label: Text('${_cues.length} legendas')),
                       Chip(label: Text('${result.timeline.removedRanges.length} cortes')),
-                      Chip(label: Text('${_formatSeconds(result.timeline.removedDuration)} a menos')),
+                      Chip(label: Text('${formatSeconds(result.timeline.removedDuration)} a menos')),
                     ]),
                     if (!result.refined && result.speechRanges.isNotEmpty) ...[
                       const SizedBox(height: 8),
@@ -546,7 +507,7 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
                       onMoved: busy ? null : (place) => _setLook(place: place),
                     ),
                     const SizedBox(height: 12),
-                    _choices<CaptionPlace>(
+                    ChoiceRow<CaptionPlace>(
                       title: 'Lugar',
                       values: [CaptionPlace.top, CaptionPlace.middle, _bottom],
                       selected: _look.place ?? _bottom,
@@ -555,7 +516,7 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
                       onChanged: busy ? null : (place) => _setLook(place: place),
                     ),
                     const SizedBox(height: 12),
-                    _choices<CaptionStyle>(
+                    ChoiceRow<CaptionStyle>(
                       title: 'Estilo',
                       description: _look.style.description,
                       values: CaptionStyle.values,
@@ -589,32 +550,13 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
                         child: ListTile(
                           dense: true,
                           title: Text(cue.text, style: theme.textTheme.bodyLarge),
-                          subtitle: Text(_formatTime(cue.start)),
+                          subtitle: Text(formatTenths(cue.start)),
                           trailing: const Icon(Icons.edit_outlined, size: 20),
                           onTap: busy ? null : () => _editCue(index),
                         ),
                       ),
                     const SizedBox(height: 16),
-                    ExpansionTile(
-                      tilePadding: EdgeInsets.zero,
-                      title: const Text('Ver os cortes'),
-                      subtitle: Text(result.timeline.removedRanges.isEmpty
-                          ? 'Nenhuma pausa será removida.'
-                          : 'Se alguma pausa fizer falta, toque em Manter.'),
-                      children: [
-                        for (final pause in result.timeline.removedRanges)
-                          ListTile(
-                            dense: true,
-                            leading: const Icon(Icons.content_cut, size: 20),
-                            title: Text('${_formatTime(pause.start)} a ${_formatTime(pause.end)}'),
-                            subtitle: Text('Tira ${_formatSeconds(pause.duration)}'),
-                            trailing: TextButton(
-                              onPressed: busy ? null : () => _restorePause(pause),
-                              child: const Text('Manter'),
-                            ),
-                          ),
-                      ],
-                    ),
+                    CutsTile(timeline: result.timeline, onRestore: busy ? null : _restorePause),
                     const SizedBox(height: 12),
                     FilledButton.icon(
                       onPressed: busy ? null : _renderMp4,
