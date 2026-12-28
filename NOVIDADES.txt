@@ -1,1 +1,1 @@
-Agora dá pra subir só a narração: o app corta as pausas, te devolve o áudio pronto e copia a transcrição com o tempo de cada fala.
+Errou e falou de novo? O app acha a frase repetida, no vídeo e na narração, e deixa só a última. Você vê cada uma e pode manter com um toque.

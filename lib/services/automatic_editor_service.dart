@@ -15,6 +15,7 @@ import 'caption_fonts.dart';
 import 'caption_look.dart';
 import 'caption_words.dart';
 import 'edit_timeline.dart';
+import 'retakes.dart';
 import 'speech_engine.dart';
 import 'speech_refiner.dart';
 import 'transcription_models.dart';
@@ -24,7 +25,7 @@ class AutomaticTranscription {
     required this.cues, required this.audioPath,
     required this.modelPath, required this.timeline, required this.srtPath,
     this.speechRanges = const [], this.pace = CutPace.normal,
-    this.refined = false, this.measuredWords = false,
+    this.refined = false, this.measuredWords = false, this.retakes,
   });
 
   /// Lê um projeto guardado, desta versão ou das anteriores.
@@ -49,6 +50,7 @@ class AutomaticTranscription {
       pace: CutPace.fromName(saved['pace']),
       refined: saved['refined'] == true,
       measuredWords: saved['measuredWords'] == true,
+      retakes: saved['retakes'] == null ? null : Retake.listFromJson(saved['retakes']),
     );
   }
 
@@ -68,11 +70,22 @@ class AutomaticTranscription {
   /// Verdadeiro quando a hora de cada palavra foi medida, e não calculada.
   final bool measuredWords;
 
+  /// As frases faladas de novo. Nulo nos projetos em que elas não foram procuradas.
+  final List<Retake>? retakes;
+
+  /// Tira ou traz de volta a repetição [index].
+  AutomaticTranscription withRetake(int index, {required bool removed}) {
+    final next = switchRetake((timeline: timeline, cues: cues, retakes: retakes ?? const []), index,
+      removed: removed, speech: speechRanges, pace: pace);
+    return copyWith(timeline: next.timeline, cues: next.cues, retakes: next.retakes);
+  }
+
   AutomaticTranscription copyWith({List<SubtitleCueData>? cues, EditTimeline? timeline,
-    List<TimeRange>? speechRanges, CutPace? pace, bool? refined}) => AutomaticTranscription(
+    List<TimeRange>? speechRanges, CutPace? pace, bool? refined, List<Retake>? retakes}) => AutomaticTranscription(
       cues: cues ?? this.cues, audioPath: audioPath, modelPath: modelPath, srtPath: srtPath,
       timeline: timeline ?? this.timeline, speechRanges: speechRanges ?? this.speechRanges,
       pace: pace ?? this.pace, refined: refined ?? this.refined, measuredWords: measuredWords,
+      retakes: retakes ?? this.retakes,
     );
 }
 
@@ -100,16 +113,19 @@ class AutomaticEditorService {
     final wav = await _engine.extractSound(video.path, workDir);
     await _engine.ensureModel(model, onStage, onProgress);
     final speechRanges = await _engine.findSpeech(wav, onStage, onProgress);
-    final heard = await _engine.recognize(wav, workDir, model, onStage, onProgress);
+    final heard = await _engine.recognize(wav, speechRanges, workDir, model, onStage, onProgress);
 
-    final plan = planSpeech(speechRanges, heard.cues);
-    if (plan.cues.isEmpty) throw StateError('Não encontrei fala para legendar neste vídeo.');
+    final plan = planSpeech(speechRanges, heard.cues, apart: [for (final retake in heard.retakes) retake.range]);
+    final cues = visibleCues(plan.cues, heard.retakes);
+    if (cues.isEmpty) throw StateError('Não encontrei fala para legendar neste vídeo.');
     final srtFile = File('${workDir.path}/legendas_originais.srt');
-    await srtFile.writeAsString(SrtCodec.write(plan.cues), flush: true);
+    await srtFile.writeAsString(SrtCodec.write(cues), flush: true);
     final transcription = AutomaticTranscription(
-      cues: plan.cues, audioPath: wav.path, modelPath: heard.modelPath, srtPath: srtFile.path,
-      timeline: EditTimeline.fromSpeech(sourceDuration: sourceDuration, speechRanges: plan.speech, pace: pace),
+      cues: cues, audioPath: wav.path, modelPath: heard.modelPath, srtPath: srtFile.path,
+      timeline: planCuts(
+        sourceDuration: sourceDuration, speech: plan.speech, pace: pace, retakes: heard.retakes),
       speechRanges: plan.speech, pace: pace, refined: true, measuredWords: heard.measuredWords,
+      retakes: heard.retakes,
     );
     await saveProjectState(projectId: projectId, transcription: transcription);
     onProgress(1);
@@ -157,6 +173,7 @@ class AutomaticEditorService {
       'srtPath': transcription.srtPath, 'timeline': transcription.timeline.toJson(),
       'speech': [for (final range in transcription.speechRanges) range.toJson()],
       'pace': transcription.pace.name,
+      if (transcription.retakes case final retakes?) 'retakes': [for (final retake in retakes) retake.toJson()],
       'renderedVideoPath': renderedVideoPath,
       'updatedAt': DateTime.now().toIso8601String(),
     }), flush: true);

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:ffmpeg_kit_flutter_new_video/ffmpeg_kit.dart';
 import 'package:ffmpeg_kit_flutter_new_video/return_code.dart';
@@ -10,6 +11,7 @@ import 'package:whisper_cpp_flutter_plus/whisper_cpp_flutter_plus.dart';
 import 'caption_words.dart';
 import 'device_bridge.dart';
 import 'edit_timeline.dart';
+import 'retakes.dart';
 import 'speech_refiner.dart';
 import 'transcription_models.dart';
 
@@ -111,8 +113,13 @@ class SpeechEngine {
   static Future<List<TimeRange>> _detectSpeech(String modelPath, String wavPath) =>
       Isolate.run(() => detectSpeech(modelPath, wavPath));
 
-  /// Transcreve [wav] em português.
-  Future<Recognition> recognize(File wav, Directory folder, TranscriptionModel model,
+  // Também fora da tela principal, e também só com o que precisa.
+  static Future<List<Restart>> _findRestarts(Float32List samples, List<TimeRange> speech) =>
+      Isolate.run(() => findRestarts(samples, speech));
+
+  /// Transcreve [wav] em português. As frases faladas de novo dentro de [speech]
+  /// saem separadas do resto do texto.
+  Future<Recognition> recognize(File wav, List<TimeRange> speech, Directory folder, TranscriptionModel model,
     StageCallback onStage, ProgressCallback onProgress) async {
     // A hora fina das palavras usa uma parte do motor que, em casos raros, fecha
     // o app. Se isso acontecer duas vezes neste projeto, a próxima vai sem ela.
@@ -129,45 +136,79 @@ class SpeechEngine {
         config: WhisperConfig(useDtw: precise, dtwModel: model.alignmentPreset));
       final samples = await WhisperAudio.readWav(wav);
       if (_cancelled) throw StateError('Processamento cancelado.');
-      onStage('Transcrevendo em português. Pode levar alguns minutos, deixe o app aberto.');
       if (precise) await attempts.writeAsString('${unfinished + 1}', flush: true);
-      final task = engine.transcribe(samples, options: const TranscribeOptions(
-        language: 'pt', tokenTimestamps: true, threads: 4, noContext: true,
-        // Trechos curtos, que cabem em duas linhas na tela em pé.
-        maxSegmentLength: 42, splitOnWord: true, suppressNonSpeechTokens: true,
-      ));
-      _task = task;
-      final subscription = task.progress.listen((value) {
-        if (!_cancelled) onProgress((value / 100).clamp(0.0, 1.0).toDouble());
-      });
-      final WhisperResult result;
+      final List<Retake> retakes;
+      final List<RecognizedCue> cues;
       try {
-        result = await task.result;
+        retakes = await _findRetakes(engine, samples, speech, onStage, onProgress);
+        onStage('Transcrevendo em português. Pode levar alguns minutos, deixe o app aberto.');
+        onProgress(0);
+        cues = await _listen(engine, retakes.isEmpty ? samples : silence(samples, retakes.map((r) => r.range)), onProgress);
       } finally {
-        await subscription.cancel();
-        _task = null;
         if (precise && await attempts.exists()) await attempts.delete();
       }
-      if (_cancelled) throw StateError('Transcrição cancelada.');
-
-      final words = wordsBySegment([
-        for (final segment in result.segments)
-          (text: segment.text, pieces: [
-            for (final token in segment.tokens)
-              SpokenPiece(text: token.text, start: token.start, end: token.end, mark: token.dtwTimestamp),
-          ]),
-      ]);
-      return Recognition(modelPath: modelFile.path, measuredWords: precise, cues: [
-        for (final (index, segment) in result.segments.indexed)
-          if (segment.text.trim().isNotEmpty && segment.end > segment.start)
-            RecognizedCue(
-              start: segment.start, end: segment.end, text: segment.text.trim(),
-              confidence: _confidence(segment), words: words[index],
-            ),
-      ]);
+      return Recognition(modelPath: modelFile.path, measuredWords: precise, cues: cues, retakes: retakes);
     } finally {
       engine?.dispose();
     }
+  }
+
+  /// Transcreve só os pedaços em que o som recomeça igual e confere pelo texto.
+  Future<List<Retake>> _findRetakes(WhisperEngine engine, Float32List samples, List<TimeRange> speech,
+    StageCallback onStage, ProgressCallback onProgress) async {
+    onStage('Procurando frases faladas de novo…');
+    final restarts = await _findRestarts(samples, speech);
+    if (_cancelled) throw StateError('Processamento cancelado.');
+    // A segunda vez de uma repetição pode ser a primeira da próxima.
+    final heard = <TimeRange, List<RecognizedCue>>{};
+    final pieces = {for (final restart in restarts) ...[restart.first, restart.again]};
+    for (final (index, piece) in pieces.indexed) {
+      onStage('Conferindo frases faladas de novo: ${index + 1} de ${pieces.length}');
+      onProgress(index / pieces.length);
+      const margin = Duration(milliseconds: 100);
+      final from = piece.start > margin ? piece.start - margin : Duration.zero;
+      final last = (piece.end + margin).inMilliseconds * 16;
+      final sound = Float32List.sublistView(
+        samples, from.inMilliseconds * 16, last < samples.length ? last : samples.length);
+      heard[piece] = [for (final cue in await _listen(engine, sound, null)) cue.shifted(from)];
+    }
+    return retakesFrom(restarts, heard);
+  }
+
+  Future<List<RecognizedCue>> _listen(WhisperEngine engine, Float32List samples, ProgressCallback? onProgress) async {
+    final task = engine.transcribe(samples, options: const TranscribeOptions(
+      language: 'pt', tokenTimestamps: true, threads: 4, noContext: true,
+      // Trechos curtos, que cabem em duas linhas na tela em pé.
+      maxSegmentLength: 42, splitOnWord: true, suppressNonSpeechTokens: true,
+    ));
+    _task = task;
+    final subscription = task.progress.listen((value) {
+      if (!_cancelled) onProgress?.call((value / 100).clamp(0.0, 1.0).toDouble());
+    });
+    final WhisperResult result;
+    try {
+      result = await task.result;
+    } finally {
+      await subscription.cancel();
+      _task = null;
+    }
+    if (_cancelled) throw StateError('Transcrição cancelada.');
+
+    final words = wordsBySegment([
+      for (final segment in result.segments)
+        (text: segment.text, pieces: [
+          for (final token in segment.tokens)
+            SpokenPiece(text: token.text, start: token.start, end: token.end, mark: token.dtwTimestamp),
+        ]),
+    ]);
+    return [
+      for (final (index, segment) in result.segments.indexed)
+        if (segment.text.trim().isNotEmpty && segment.end > segment.start)
+          RecognizedCue(
+            start: segment.start, end: segment.end, text: segment.text.trim(),
+            confidence: _confidence(segment), words: words[index],
+          ),
+    ];
   }
 
   static double _confidence(WhisperSegment segment) {
@@ -228,8 +269,12 @@ class SpeechEngine {
 
 /// O que o Whisper ouviu.
 class Recognition {
-  const Recognition({required this.cues, required this.modelPath, required this.measuredWords});
+  const Recognition({required this.cues, required this.modelPath, required this.measuredWords,
+    this.retakes = const []});
+
+  /// O texto sem o que está em [retakes].
   final List<RecognizedCue> cues;
+  final List<Retake> retakes;
   final String modelPath;
 
   /// Verdadeiro quando a hora de cada palavra foi medida, e não calculada.

@@ -4,15 +4,17 @@ import 'dart:io';
 import 'package:ffmpeg_kit_flutter_new_video/ffmpeg_kit.dart';
 import 'package:ffmpeg_kit_flutter_new_video/ffprobe_kit.dart';
 import 'package:ffmpeg_kit_flutter_new_video/return_code.dart';
+import 'package:flutter/foundation.dart';
 
 import 'edit_timeline.dart';
+import 'retakes.dart';
 import 'speech_engine.dart';
 import 'transcription_models.dart';
 
 /// Uma narração em áudio e o plano de cortes dela.
 class Narration {
   const Narration({required this.speech, required this.timeline, required this.pace,
-    this.cues = const [], this.measuredWords = false, this.finishedPath});
+    this.cues = const [], this.measuredWords = false, this.finishedPath, this.retakes});
 
   factory Narration.fromJson(Map<String, dynamic> json) => Narration(
     speech: [
@@ -25,6 +27,7 @@ class Narration {
     ],
     measuredWords: json['measuredWords'] == true,
     finishedPath: json['finishedPath'] as String?,
+    retakes: json['retakes'] == null ? null : Retake.listFromJson(json['retakes']),
   );
 
   final List<TimeRange> speech;
@@ -38,6 +41,9 @@ class Narration {
   /// O áudio já cortado.
   final String? finishedPath;
 
+  /// As frases faladas de novo. Nulo enquanto elas não foram procuradas.
+  final List<Retake>? retakes;
+
   Map<String, Object?> toJson() => {
     'version': 1,
     'speech': [for (final range in speech) range.toJson()],
@@ -46,23 +52,36 @@ class Narration {
     'cues': [for (final cue in cues) cue.toJson()],
     'measuredWords': measuredWords,
     'finishedPath': finishedPath,
+    if (retakes case final retakes?) 'retakes': [for (final retake in retakes) retake.toJson()],
   };
 
   Narration copyWith({EditTimeline? timeline, CutPace? pace, List<TimeRange>? speech,
-    List<SubtitleCueData>? cues, bool? measuredWords, String? finishedPath}) => Narration(
+    List<SubtitleCueData>? cues, bool? measuredWords, String? finishedPath, List<Retake>? retakes}) => Narration(
       speech: speech ?? this.speech, timeline: timeline ?? this.timeline, pace: pace ?? this.pace,
       cues: cues ?? this.cues, measuredWords: measuredWords ?? this.measuredWords,
-      finishedPath: finishedPath ?? this.finishedPath,
+      finishedPath: finishedPath ?? this.finishedPath, retakes: retakes ?? this.retakes,
     );
 
-  Narration withPace(CutPace pace) => copyWith(pace: pace, timeline: EditTimeline.fromSpeech(
-    sourceDuration: timeline.sourceDuration, speechRanges: speech, pace: pace));
+  Narration withPace(CutPace pace) => copyWith(pace: pace, timeline: planCuts(
+    sourceDuration: timeline.sourceDuration, speech: speech, pace: pace, retakes: retakes ?? const []));
+
+  /// Tira ou traz de volta a repetição [index].
+  Narration withRetake(int index, {required bool removed}) {
+    final next = switchRetake((timeline: timeline, cues: cues, retakes: retakes ?? const []), index,
+      removed: removed, speech: speech, pace: pace);
+    return copyWith(timeline: next.timeline, cues: next.cues, retakes: next.retakes);
+  }
 
   /// Junta o que o Whisper ouviu. Se ele ouviu com clareza uma fala que o
   /// detector tinha perdido, ela volta para o áudio.
   Narration withRecognition(Recognition heard) {
-    final plan = planSpeech(speech, heard.cues);
+    final retakes = keepChoices(heard.retakes, this.retakes ?? const []);
+    final plan = planSpeech(speech, heard.cues, apart: [for (final retake in retakes) retake.range]);
     var timeline = this.timeline;
+    // As pausas que a pessoa trouxe de volta ficam; as repetições são refeitas.
+    for (final retake in this.retakes ?? const <Retake>[]) {
+      if (retake.removed) timeline = timeline.withRetake(retake.range, speech, pace);
+    }
     for (final range in plan.speech) {
       if (speech.contains(range)) continue;
       final start = range.start - pace.leadIn;
@@ -70,7 +89,11 @@ class Narration {
       timeline = timeline.keeping(TimeRange(start.isNegative ? Duration.zero : start,
         end > timeline.sourceDuration ? timeline.sourceDuration : end));
     }
-    return copyWith(speech: plan.speech, timeline: timeline, cues: plan.cues, measuredWords: heard.measuredWords);
+    for (final retake in retakes) {
+      if (retake.removed) timeline = timeline.withoutRetake(retake.range, plan.speech, pace);
+    }
+    return copyWith(speech: plan.speech, timeline: timeline, cues: visibleCues(plan.cues, retakes),
+      measuredWords: heard.measuredWords, retakes: retakes);
   }
 
   /// O texto para copiar, com os tempos do áudio já cortado.
@@ -176,7 +199,7 @@ class NarrationService {
   Future<Narration> finish(Narration narration, {required String audioPath, required String projectId,
     required String title, required StageCallback onStage}) async {
     _engine.begin();
-    onStage('Cortando as pausas…');
+    onStage('Gerando o áudio pronto…');
     final folder = await SpeechEngine.projectDirectory(projectId);
     final script = File('${folder.path}/corte_do_som.txt');
     await script.writeAsString(soundCutFilter(narration.timeline), flush: true);
@@ -216,10 +239,10 @@ class NarrationService {
     final folder = await SpeechEngine.projectDirectory(projectId);
     var wav = File('${folder.path}/audio_16k_mono.wav');
     if (!await wav.exists()) wav = await _engine.extractSound(audioPath, folder);
-    final heard = await _engine.recognize(wav, folder, model, onStage, onProgress);
+    final heard = await _engine.recognize(wav, narration.speech, folder, model, onStage, onProgress);
     final result = narration.withRecognition(heard);
     if (result.cues.isEmpty) throw StateError('Não entendi nenhuma palavra nesse áudio.');
-    if (result.timeline.outputDuration != narration.timeline.outputDuration) {
+    if (!listEquals(result.timeline.keepRanges, narration.timeline.keepRanges)) {
       return finish(result, audioPath: audioPath, projectId: projectId, title: title, onStage: onStage);
     }
     await save(projectId, result);

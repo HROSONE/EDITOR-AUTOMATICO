@@ -11,9 +11,11 @@ import 'package:video_player/video_player.dart';
 import '../services/device_bridge.dart';
 import '../services/edit_timeline.dart';
 import '../services/narration_service.dart';
+import '../services/retakes.dart';
 import '../services/speech_engine.dart';
 import '../services/transcription_models.dart';
 import '../widgets/edit_widgets.dart';
+import '../widgets/retakes_section.dart';
 import '../widgets/video_preview.dart';
 
 /// Uma narração em áudio: corta as pausas sozinha ao abrir e mostra o resultado
@@ -252,10 +254,30 @@ class _NarrationPageState extends State<NarrationPage> {
           ),
           const SizedBox(height: 8),
           CutsTile(
-            timeline: narration.timeline,
+            pauses: removedPauses(narration.timeline, narration.retakes ?? const []),
             onRestore: _busy ? null
                 : (pause) => _finish(narration.copyWith(timeline: narration.timeline.keeping(pause))),
           ),
+          const SizedBox(height: 12),
+          if (narration.retakes case final retakes?)
+            RetakesSection(
+              retakes: retakes,
+              mediaPath: widget.audioPath,
+              onListen: () => player?.pause(),
+              onChanged: _busy ? null : (index, removed) => _finish(narration.withRetake(index, removed: removed)),
+            )
+          else ...[
+            Text('Frases repetidas', style: theme.textTheme.titleLarge),
+            const SizedBox(height: 4),
+            const Text('Errou e falou de novo? Eu acho as repetições pelo que você disse e deixo só a última. '
+                'Você vê cada uma e pode manter.'),
+            const SizedBox(height: 8),
+            FilledButton.icon(
+              onPressed: _busy ? null : _transcribe,
+              icon: const Icon(Icons.content_cut),
+              label: const Text('Procurar repetições'),
+            ),
+          ],
           const SizedBox(height: 20),
           Text('Transcrição', style: theme.textTheme.titleLarge),
           const SizedBox(height: 4),

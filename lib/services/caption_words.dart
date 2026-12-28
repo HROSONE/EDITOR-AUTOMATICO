@@ -146,8 +146,10 @@ List<CaptionWord> retimeWords(List<CaptionWord> old, String text, Duration start
   ];
 }
 
-bool _same(String a, String b) => _plain(a) == _plain(b);
-String _plain(String word) => word.toLowerCase().replaceAll(RegExp(r'[^\p{L}\p{N}]', unicode: true), '');
+bool _same(String a, String b) => plainWord(a) == plainWord(b);
+
+/// Só as letras e os números, para comparar palavras.
+String plainWord(String word) => word.toLowerCase().replaceAll(RegExp(r'[^\p{L}\p{N}]', unicode: true), '');
 
 bool endsSentence(String word) => RegExp(r'[.!?…]["”’)]*$').hasMatch(word);
 bool _endsClause(String word) => RegExp(r'[,;:]$').hasMatch(word);

@@ -60,6 +60,12 @@ class RecognizedCue {
 
   /// Vazio quando o Whisper não deu o tempo de cada palavra.
   final List<CaptionWord> words;
+
+  /// O mesmo, [offset] mais tarde.
+  RecognizedCue shifted(Duration offset) => RecognizedCue(
+    start: start + offset, end: end + offset, text: text, confidence: confidence, words: [
+      for (final word in words) CaptionWord(start: word.start + offset, end: word.end + offset, text: word.text),
+    ]);
 }
 
 class SpeechPlan {
@@ -74,29 +80,49 @@ class SpeechPlan {
 /// no silêncio. Então o texto que fica longe de qualquer voz só vale quando o
 /// Whisper tem confiança nele (aí o trecho também é preservado). As palavras que
 /// sobram são encaixadas nas falas e agrupadas em legendas.
+///
+/// [apart] são trechos que ficaram fora de [cues], já transcritos à parte.
 SpeechPlan planSpeech(List<TimeRange> vad, List<RecognizedCue> cues, {
+  List<TimeRange> apart = const [],
   Duration near = const Duration(milliseconds: 600),
   double minConfidence = 0.6,
 }) {
-  final speech = [...vad];
+  final voice = speechOutside(vad, apart);
+  final found = <TimeRange>[];
   final words = <CaptionWord>[];
   for (final cue in cues) {
     if (vad.isEmpty) {
-      speech.add(TimeRange(cue.start, cue.end));
+      found.add(TimeRange(cue.start, cue.end));
     } else {
-      final gap = vad.map((r) => _distance(r, cue.start, cue.end)).reduce((a, b) => a < b ? a : b);
-      if (gap > near) {
-        if (cue.confidence < minConfidence) continue;
-        speech.add(TimeRange(cue.start, cue.end));
+      final gap = voice.isEmpty ? null
+          : voice.map((r) => _distance(r, cue.start, cue.end)).reduce((a, b) => a < b ? a : b);
+      if (gap == null || gap > near) {
+        if (cue.confidence < minConfidence || apart.any((r) => _distance(r, cue.start, cue.end) == Duration.zero)) continue;
+        found.add(TimeRange(cue.start, cue.end));
       }
     }
     words.addAll(cue.words.isNotEmpty ? cue.words
-        : spreadWords(splitWords(cue.text), cue.start, cue.end, speech));
+        : spreadWords(splitWords(cue.text), cue.start, cue.end, [...voice, ...found]));
   }
-  speech.sort((a, b) => a.start.compareTo(b.start));
-  return SpeechPlan(speech: speech, cues: [
-    for (final phrase in groupPhrases(fitWords(words, speech))) SubtitleCueData.fromWords(phrase),
+  List<TimeRange> sorted(List<TimeRange> ranges) => [...ranges, ...found]..sort((a, b) => a.start.compareTo(b.start));
+  return SpeechPlan(speech: sorted(vad), cues: [
+    for (final phrase in groupPhrases(fitWords(words, sorted(voice)))) SubtitleCueData.fromWords(phrase),
   ]);
+}
+
+/// As falas fora de [cut].
+List<TimeRange> speechOutside(List<TimeRange> speech, Iterable<TimeRange> cut) {
+  var left = [...speech];
+  for (final hole in cut) {
+    left = [
+      for (final range in left)
+        if (range.end <= hole.start || range.start >= hole.end) range else ...[
+          if (range.start < hole.start) TimeRange(range.start, hole.start),
+          if (range.end > hole.end) TimeRange(hole.end, range.end),
+        ],
+    ];
+  }
+  return left;
 }
 
 /// Põe as palavras em ordem e dentro das falas.

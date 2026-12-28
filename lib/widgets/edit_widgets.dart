@@ -46,8 +46,8 @@ class ChoiceRow<T> extends StatelessWidget {
 
 /// A lista das pausas cortadas, com o botão para trazer cada uma de volta.
 class CutsTile extends StatelessWidget {
-  const CutsTile({super.key, required this.timeline, required this.onRestore, this.onListen});
-  final EditTimeline timeline;
+  const CutsTile({super.key, required this.pauses, required this.onRestore, this.onListen});
+  final List<TimeRange> pauses;
   final ValueChanged<TimeRange>? onRestore;
 
   /// Toca o resultado em volta da emenda.
@@ -55,15 +55,14 @@ class CutsTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final removed = timeline.removedRanges;
     return ExpansionTile(
       tilePadding: EdgeInsets.zero,
       title: const Text('Ver os cortes'),
-      subtitle: Text(removed.isEmpty
+      subtitle: Text(pauses.isEmpty
           ? 'Nenhuma pausa será removida.'
           : 'Se alguma pausa fizer falta, toque em Manter.'),
       children: [
-        for (final pause in removed)
+        for (final pause in pauses)
           ListTile(
             dense: true,
             leading: Icon(onListen == null ? Icons.content_cut : Icons.play_circle_outline, size: 20),

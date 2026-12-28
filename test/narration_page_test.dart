@@ -91,6 +91,8 @@ void main() {
     }
 
     expect(find.text('Tinha 6,0 s e ficou com 2,1 s.'), findsOneWidget);
+    // Uma narração salva por uma versão anterior ainda não procurou repetições.
+    expect(find.text('Procurar repetições'), findsOneWidget);
     await tester.tap(find.text('Copiar transcrição'));
     await tester.pump();
     expect(copied, '00:00,03 - 00:01,03  Um homem.\n00:01,10 - 00:02,10  Espirrou.');

@@ -13,11 +13,13 @@ import '../services/caption_look.dart';
 import '../services/caption_words.dart';
 import '../services/device_bridge.dart';
 import '../services/edit_timeline.dart';
+import '../services/retakes.dart';
 import '../services/speech_engine.dart';
 import '../services/transcription_models.dart';
 import '../widgets/caption_font_picker.dart';
 import '../widgets/caption_stage.dart';
 import '../widgets/edit_widgets.dart';
+import '../widgets/retakes_section.dart';
 import '../widgets/video_preview.dart';
 
 class AutomaticTranscriptionPage extends StatefulWidget {
@@ -196,7 +198,7 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('Refazer a análise?'),
-          content: const Text('O texto que você corrigiu e as pausas que você manteve serão trocados pelos novos.'),
+          content: const Text('O texto que você corrigiu e as pausas e repetições que você manteve serão trocados pelos novos.'),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
             FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Refazer')),
@@ -308,8 +310,9 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
     if (result == null || result.speechRanges.isEmpty) return;
     if (!result.refined) return _refineCuts();
     await _change(
-      project: result.copyWith(pace: pace, timeline: EditTimeline.fromSpeech(
-        sourceDuration: widget.sourceDuration, speechRanges: result.speechRanges, pace: pace,
+      project: result.copyWith(pace: pace, timeline: planCuts(
+        sourceDuration: widget.sourceDuration, speech: result.speechRanges, pace: pace,
+        retakes: result.retakes ?? const [],
       )),
       stage: 'Cortes refeitos no ritmo ${pace.label.toLowerCase()}.',
     );
@@ -353,6 +356,11 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
       stage: 'Pausa mantida.',
     );
   }
+
+  Future<void> _setRetake(int index, bool removed) => _change(
+    project: _result?.withRetake(index, removed: removed),
+    stage: removed ? 'Repetição tirada.' : 'Repetição mantida.',
+  );
 
   Future<void> _renderMp4() async {
     final result = _result;
@@ -495,6 +503,20 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
                       ),
                     ],
                     const SizedBox(height: 16),
+                    if (result.retakes case final retakes?)
+                      RetakesSection(
+                        retakes: retakes,
+                        mediaPath: widget.videoPath,
+                        onListen: () {
+                          source?.pause();
+                          preview?.pause();
+                        },
+                        onChanged: busy ? null : _setRetake,
+                      )
+                    else
+                      Text('Para o app achar as frases que você falou de novo, toque em Refazer análise automática.',
+                        style: theme.textTheme.bodySmall),
+                    const SizedBox(height: 16),
                     Text('Aparência da legenda', style: theme.textTheme.titleLarge),
                     const SizedBox(height: 4),
                     const Text('Arraste a legenda com o dedo para mudar de lugar.'),
@@ -556,7 +578,10 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
                         ),
                       ),
                     const SizedBox(height: 16),
-                    CutsTile(timeline: result.timeline, onRestore: busy ? null : _restorePause),
+                    CutsTile(
+                      pauses: removedPauses(result.timeline, result.retakes ?? const []),
+                      onRestore: busy ? null : _restorePause,
+                    ),
                     const SizedBox(height: 12),
                     FilledButton.icon(
                       onPressed: busy ? null : _renderMp4,
