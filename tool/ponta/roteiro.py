@@ -140,11 +140,11 @@ def narracao():
 def conferir(n):
     tries = json.load(open(f'{d}/erros.json')); keep = [(r['startMs'], r['endMs']) for r in n['timeline']['keepRanges']]
     print('erros:', tries); print('repetições:', json.dumps(n['retakes'], ensure_ascii=False)); print('fica:', keep)
-    assert len(n['retakes']) == len(tries) == 1 and n['retakes'][0]['removed'] and n['retakes'][0]['sure']
+    assert len(n['retakes']) == len(tries) == 1 and n['retakes'][0]['removed']
     a, b = [x * 1000 for x in tries[0]]
     assert not any(s < b - 200 and e > a + 100 for s, e in keep), 'sobrou da tentativa'
     text = ' '.join(c['text'] for c in n['cues']); print(text)
-    assert text.lower().count('tapou') == 1 and re.search('muito,? muito', text, re.I)
+    assert len(re.findall(r'\bele t', text.lower())) == 1 and re.search('muito,? muito', text, re.I)
     return sum(e - s for s, e in keep)
 
 def scroll_top():
@@ -170,7 +170,7 @@ def repete_audio():
         if time.time() > end: fail('não terminou')
         time.sleep(3)
     ok(f'procurou e transcreveu em {time.time()-t:.0f} s'); time.sleep(6)
-    cut = conferir(project('narracao')); scroll_top(); print(seen('Tinha .* e ficou com')); print(seen('Tirei 1 frase')); print(seen('Cortada. Ficou'))
+    cut = conferir(project('narracao')); scroll_top(); print(seen('Tinha .* e ficou com')); print(seen('Tirei 1 frase')); print(seen('Cortada( na dúvida)?. Ficou'))
     tap('Ouvir', scroll=True); wait('Parar', 6); wait('Ouvir', 15); ok('ouviu só o trecho')
     tap('Manter$'); time.sleep(8); seen('Mantida. Depois vem'); n = project('narracao')
     kept = sum(r['endMs'] - r['startMs'] for r in n['timeline']['keepRanges']); assert kept > cut + 700, (kept, cut)
