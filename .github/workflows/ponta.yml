@@ -8,6 +8,9 @@ jobs:
   ponta:
     runs-on: ubuntu-latest
     timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix: {parte: [video, narracao]}
     steps:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}
@@ -71,4 +74,4 @@ jobs:
           cores: 4
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot-save -dns-server 8.8.8.8,1.1.1.1
-          script: python3 tool/ponta/roteiro.py /tmp/t
+          script: python3 tool/ponta/roteiro.py /tmp/t ${{ matrix.parte }}

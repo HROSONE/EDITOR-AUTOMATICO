@@ -7,7 +7,6 @@ import 'package:editor_automatico/services/caption_look.dart';
 import 'package:editor_automatico/services/caption_words.dart';
 import 'package:editor_automatico/services/edit_timeline.dart';
 import 'package:editor_automatico/services/narration_service.dart';
-import 'package:editor_automatico/services/speech_engine.dart';
 import 'package:ffmpeg_kit_flutter_new_video/ffmpeg_kit.dart';
 import 'package:ffmpeg_kit_flutter_new_video/ffprobe_kit.dart';
 import 'package:ffmpeg_kit_flutter_new_video/return_code.dart';
@@ -119,7 +118,8 @@ void main() {
     expect(narration.finishedPath, endsWith("Minha 'fala' - pronta.m4a"));
 
     // Conta as voltas da onda para saber qual tom ficou em cada parte.
-    await ffmpeg('-y -i ${quoteArgument(narration.finishedPath!)} -ac 1 -ar 16000 -f s16le $folder/pronta.raw');
+    await File(narration.finishedPath!).copy('$folder/pronta.m4a');
+    await ffmpeg('-y -i $folder/pronta.m4a -ac 1 -ar 16000 -f s16le $folder/pronta.raw');
     final sound = Int16List.sublistView(await File('$folder/pronta.raw').readAsBytes());
     expect(sound.length / 16000, closeTo(1.6, 0.05));
     double tone(double from) {

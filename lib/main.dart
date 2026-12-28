@@ -120,7 +120,16 @@ class _EditorHomePageState extends State<EditorHomePage> {
     try {
       final result = await FilePicker.platform.pickFiles(
         type: audio ? FileType.audio : FileType.video, allowMultiple: false, withData: false);
-      if (result == null || result.files.isEmpty) return;
+      if (result == null || result.files.isEmpty) {
+        // A tela de arquivos do Android abre nos recentes, que muitas vezes não mostram áudio.
+        if (audio && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            duration: Duration(seconds: 8),
+            content: Text('Não achou o áudio? Na tela de arquivos, toque nos três risquinhos no alto e escolha “Áudio” ou “Downloads”.'),
+          ));
+        }
+        return;
+      }
       final picked = result.files.single;
       final sourcePath = picked.path;
       if (sourcePath == null || sourcePath.isEmpty) {
