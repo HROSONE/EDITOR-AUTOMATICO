@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:ffmpeg_kit_flutter_new_video/ffmpeg_kit.dart';
+import 'package:ffmpeg_kit_flutter_new_video/ffmpeg_kit_config.dart';
 import 'package:ffmpeg_kit_flutter_new_video/ffprobe_kit.dart';
 import 'package:ffmpeg_kit_flutter_new_video/return_code.dart';
 import 'package:path_provider/path_provider.dart';
@@ -103,7 +104,7 @@ class AutomaticEditorService {
       vad = WhisperVad.load(vadModel.path, useGpu: false, threads: 2);
       final speech = vad.segments(samples, threshold: 0.5, minSpeechMs: 250,
         minSilenceMs: 500, speechPadMs: 120);
-      final vadSpeechRanges = speech.map((s) => TimeRange(s.start, s.end)).toList();
+      final vadSpeechRanges = speech.map((s) => vadRangeToTimeRange(s.start, s.end)).toList();
 
       if (_cancelRequested) throw StateError('Processamento cancelado.');
       onStage('Transcrevendo em português…');
@@ -125,14 +126,16 @@ class AutomaticEditorService {
 
       final srt = result.toSrt();
       if (srt.trim().isEmpty) throw StateError('O Whisper não encontrou fala para legendar neste vídeo.');
-      // Union VAD speech ranges with Whisper subtitle ranges so the cut planner
-      // never removes a region that Whisper itself recognized as spoken text.
+      // Whisper costuma esticar cada legenda até o começo da próxima, cobrindo a
+      // pausa entre as falas. Por isso as legendas só entram no plano de cortes
+      // onde o detector de voz não achou fala nenhuma: nada que só o Whisper
+      // reconheceu é apagado, e as pausas continuam podendo ser cortadas.
       final whisperRanges = SrtCodec.parse(srt)
           .map((cue) => TimeRange(cue.start, cue.end))
           .toList();
       final timeline = EditTimeline.fromSpeech(
         sourceDuration: sourceDuration,
-        speechRanges: [...vadSpeechRanges, ...whisperRanges],
+        speechRanges: mergeSpeechSources(vadSpeechRanges, whisperRanges),
       );
       final srtFile = File('${workDir.path}/legendas_originais.srt');
       await srtFile.writeAsString(srt, flush: true);
@@ -231,7 +234,14 @@ class AutomaticEditorService {
       graph.write('$inputs'
           'concat=n=${timeline.keepRanges.length}:v=1:a=0[vcat];');
     }
-    graph.write('[vcat]subtitles=filename=\'${_escapeFilterPath(retimedSrt.path)}\':charenc=UTF-8[vout]');
+    if (retimedCues.isEmpty) {
+      // O FFmpeg recusa um arquivo de legendas vazio e derruba o vídeo inteiro.
+      graph.write('[vcat]null[vout]');
+    } else {
+      await _registerSystemFonts();
+      final style = Platform.isAndroid ? ":force_style='FontName=Roboto'" : '';
+      graph.write('[vcat]subtitles=filename=\'${_escapeFilterPath(retimedSrt.path)}\':charenc=UTF-8$style[vout]');
+    }
 
     final filterScript = File('${directory.path}/render_filter.txt');
     await filterScript.writeAsString(graph.toString(), flush: true);
@@ -283,6 +293,13 @@ class AutomaticEditorService {
     }
     onStage('Vídeo editado e validado.');
     return output;
+  }
+
+  /// O FFmpeg não acha as fontes do Android sozinho; sem isto a legenda não
+  /// aparece no vídeo.
+  Future<void> _registerSystemFonts() async {
+    if (!Platform.isAndroid) return;
+    await FFmpegKitConfig.setFontDirectory('/system/fonts');
   }
 
   String _seconds(Duration duration) =>

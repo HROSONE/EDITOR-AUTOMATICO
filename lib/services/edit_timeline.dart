@@ -16,6 +16,20 @@ class TimeRange {
   );
 }
 
+/// Corrige a unidade do detector de voz. O whisper.cpp devolve os tempos em
+/// centésimos de segundo, mas o whisper_cpp_flutter_plus 0.5.1 os lê como
+/// segundos, então tudo chega 100 vezes maior. A versão do pacote está travada
+/// no pubspec.yaml: ao atualizar, confira se isto ainda é necessário.
+TimeRange vadRangeToTimeRange(Duration start, Duration end) =>
+    TimeRange(start ~/ 100, end ~/ 100);
+
+/// Junta as falas do detector de voz com as legendas do Whisper que ficam em
+/// trechos onde o detector não achou fala.
+List<TimeRange> mergeSpeechSources(List<TimeRange> vad, List<TimeRange> whisper) => [
+  ...vad,
+  ...whisper.where((w) => !vad.any((v) => v.start < w.end && w.start < v.end)),
+];
+
 class SubtitleCueData {
   const SubtitleCueData({required this.start, required this.end, required this.text});
   final Duration start;

@@ -89,5 +89,24 @@ void main() {
       expect(SrtCodec.parseTimestamp('00:00:01.250'), const Duration(milliseconds: 1250));
       expect(SrtCodec.parseTimestamp('00:00:01,250'), const Duration(milliseconds: 1250));
     });
+
+    test('converts voice detector times from hundredths of a second', () {
+      // Valores reais do detector num vídeo de 22,9 s com fala de 1,38 s a 5,66 s.
+      expect(vadRangeToTimeRange(const Duration(seconds: 138), const Duration(seconds: 566)),
+        const TimeRange(Duration(milliseconds: 1380), Duration(milliseconds: 5660)));
+    });
+
+    test('whisper ranges do not cover pauses found by the voice detector', () {
+      const vad = [
+        TimeRange(Duration(seconds: 1), Duration(seconds: 5)),
+        TimeRange(Duration(seconds: 9), Duration(seconds: 12)),
+      ];
+      const whisper = [
+        TimeRange(Duration.zero, Duration(seconds: 9)),
+        TimeRange(Duration(seconds: 9), Duration(seconds: 12)),
+        TimeRange(Duration(seconds: 15), Duration(seconds: 16)),
+      ];
+      expect(mergeSpeechSources(vad, whisper), [...vad, whisper.last]);
+    });
   });
 }

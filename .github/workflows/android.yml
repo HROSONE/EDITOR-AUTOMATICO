@@ -27,6 +27,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: 3.47.9
           cache: true
       - name: Generate Android project
         run: flutter create . --platforms=android --project-name editor_automatico
@@ -44,49 +45,43 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
 
-          kotlin = Path('android/build.gradle.kts')
-          groovy = Path('android/build.gradle')
-
-          if kotlin.exists():
-              path = kotlin
-              block = """
-          // Keep Android library plugins aligned with the app compile SDK.
+          path = Path('android/build.gradle.kts')
+          block = """// Keep Android library plugins aligned with the app compile SDK.
+          // This must stay above evaluationDependsOn(":app"): once a project has been
+          // evaluated, Gradle refuses afterEvaluate and the whole build fails.
           subprojects {
               afterEvaluate {
                   val androidExtension = extensions.findByName("android")
                   if (androidExtension != null) {
                       val compileSdkMethod = androidExtension.javaClass.methods.firstOrNull {
                           (it.name == "compileSdkVersion" || it.name == "setCompileSdkVersion") &&
-                          it.parameterCount == 1
+                          it.parameterCount == 1 &&
+                          it.parameterTypes[0] == Int::class.javaPrimitiveType
                       }
                       compileSdkMethod?.invoke(androidExtension, 36)
                   }
               }
           }
-          """
-          elif groovy.exists():
-              path = groovy
-              block = """
-          // Keep Android library plugins aligned with the app compile SDK.
-          subprojects {
-              afterEvaluate {
-                  def androidExtension = extensions.findByName("android")
-                  if (androidExtension != null) {
-                      def compileSdkMethod = androidExtension.class.methods.find {
-                          (it.name == "compileSdkVersion" || it.name == "setCompileSdkVersion") &&
-                          it.parameterCount == 1
-                      }
-                      compileSdkMethod?.invoke(androidExtension, 36)
-                  }
-              }
-          }
-          """
-          else:
-              raise SystemExit("Generated Android root Gradle file not found")
 
+          """
           content = path.read_text()
-          if "Keep Android library plugins aligned with the app compile SDK." not in content:
-              path.write_text(content.rstrip() + "\n\n" + block + "\n")
+          first = content.index('subprojects {')
+          path.write_text(content[:first] + block + content[first:])
+          PY
+      - name: Keep release code unshrunk
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          # The FFmpeg plugin is called from native code by class name, which code
+          # shrinking could rename or remove.
+          path = Path('android/app/build.gradle.kts')
+          content = path.read_text()
+          marker = 'signingConfig = signingConfigs.getByName("debug")'
+          assert content.count(marker) == 1, 'release build type not found'
+          path.write_text(content.replace(marker, marker + """
+                      isMinifyEnabled = false
+                      isShrinkResources = false"""))
           PY
       - name: Configure network permission for first model download
         run: |
@@ -105,12 +100,20 @@ jobs:
         run: flutter analyze --no-pub
       - name: Test
         run: flutter test --no-pub
-      - name: Build debug APK
-        run: flutter build apk --debug --no-pub
+      - name: Build APK for current phones (64-bit)
+        run: |
+          flutter build apk --release --no-pub --target-platform android-arm64
+          mkdir -p apk
+          cp build/app/outputs/flutter-apk/app-release.apk apk/editor-automatico.apk
+      - name: Build APK for older phones (32-bit)
+        continue-on-error: true
+        run: |
+          flutter build apk --release --no-pub --target-platform android-arm
+          cp build/app/outputs/flutter-apk/app-release.apk apk/editor-automatico-celular-antigo.apk
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: editor-automatico-debug-apk
-          path: build/app/outputs/flutter-apk/app-debug.apk
+          name: editor-automatico-apk
+          path: apk/*.apk
           if-no-files-found: error
           retention-days: 14
