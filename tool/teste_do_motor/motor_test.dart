@@ -10,7 +10,7 @@ void main() {
     ('ggml-large-v3-turbo-q5_0.bin', ['própria garganta', 'fechou a boca', 'pressão não teve', 'qualquer pessoa']),
     ('ggml-small-q5_1.bin', ['própria garganta', 'fechou a boca', 'qualquer pessoa']),
   ]) {
-    test(path, () async {
+    test('$path entende português', () async {
       final engine = await WhisperEngine.load(path);
       final samples = await WhisperAudio.readWav(File('/tmp/fala16.wav'));
       final clock = Stopwatch()..start();

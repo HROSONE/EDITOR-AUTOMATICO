@@ -49,7 +49,7 @@ O plugin Whisper exige Android API 24 ou superior. `tool/preparar_android.py` co
 
 ## Testes automatizados
 
-`test/` cobre o plano de cortes, as legendas e o atualizador. No GitHub, um Android emulado também recebe uma atualização de verdade, descarta uma estragada e gera vídeos com cada fonte (`tool/testar_atualizacao.sh` e `integration_test/render_test.dart`).
+`test/` cobre o plano de cortes, as legendas e o atualizador. No GitHub, um Android emulado também recebe uma atualização de verdade, descarta uma estragada e gera vídeos com cada fonte (`tool/testar_atualizacao.sh` e `integration_test/render_test.dart`). Quando os modelos de transcrição mudam, `tool/teste_do_motor` transcreve uma fala com o mesmo motor e as mesmas opções do app.
 
 ## Desenvolvimento
 
