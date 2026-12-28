@@ -1,0 +1,105 @@
+"""Usa o app como uma pessoa usaria, pelo que aparece na tela."""
+import html, json, re, subprocess, sys, time
+d = sys.argv[1]; app = 'com.example.editor_automatico'
+def adb(*a, **k): return subprocess.run(['adb', *a], capture_output=True, text=True, errors='replace', **k).stdout
+def sh(c): return adb('shell', c)
+def nodes():
+    sh('uiautomator dump /sdcard/ui.xml'); x = sh('cat /sdcard/ui.xml'); r = []
+    for n in re.findall(r'<node [^>]*>', x):
+        g = lambda k: html.unescape((re.search(k + r'="([^"]*)"', n) or [0, ''])[1])
+        b = list(map(int, re.findall(r'\d+', g('bounds'))))
+        r.append((g('text') or g('content-desc'), b, g('enabled') == 'true'))
+    return r
+def shown(): return [t for t, _, _ in nodes() if t]
+def find(p):
+    for t, b, e in nodes():
+        if e and re.match(p, t, re.S): return t, b
+def fail(m):
+    print('FALHOU:', m); print('\n'.join(repr(t) for t in shown()))
+    print('\n'.join(l for l in adb('logcat', '-d').splitlines() if re.search(r'flutter|AndroidRuntime|FATAL|DEBUG|FilePicker', l))[-6000:]); sys.exit(1)
+def wait(p, sec=60, bad=None):
+    end = time.time() + sec
+    while time.time() < end:
+        for t in shown():
+            if re.match(p, t, re.S): return t
+            if bad and re.search(bad, t): fail(t)
+        time.sleep(1)
+    fail(f'não apareceu: {p}')
+def tap(p, sec=40, scroll=False):
+    end = time.time() + sec
+    while time.time() < end:
+        r = find(p)
+        if r and r[1][3] - r[1][1] > 20:
+            b = r[1]; sh(f'input tap {(b[0]+b[2])//2} {(b[1]+b[3])//2}'); print('toquei:', r[0].split(chr(10))[0]); time.sleep(1.5); return
+        if scroll: sh('input swipe 160 1500 160 900 300' if big else 'input swipe 100 450 100 250 300')
+        time.sleep(1)
+    fail(f'não achei para tocar: {p}')
+def back(): sh('input keyevent 4'); time.sleep(2)
+def launch(): sh(f'am force-stop {app}'); sh(f'am start -W -n {app}/.MainActivity'); wait('Seus projetos|Importar vídeo')
+def ok(m): print('OK:', m, flush=True)
+adb('root'); time.sleep(3); adb('wait-for-device')
+print(sh('wm size')); big = int(re.search(r'x(\d+)', sh('wm size'))[1]) > 1600
+for f, t in [('narracao teste.m4a', '/sdcard/Music/'), ('video_teste.mp4', '/sdcard/Movies/')]: adb('push', f'{d}/{f}', t)
+sh('content call --uri content://media --method scan_volume --arg external_primary')
+err = r'Não foi|Não conse|Falhou|Exception|parou'
+
+# 1. Versão que está no celular dele: um projeto de vídeo analisado.
+print(adb('install', '-r', f'{d}/velho.apk')); launch()
+tap('Importar vídeo'); tap('video_teste.*'); tap('Gerar legendas automaticamente'); tap('Leve')
+tap('Analisar e editar'); t = time.time(); wait(r'\d+ legendas', 1200, err); ok(f'0.6.0 analisou o vídeo em {time.time()-t:.0f} s')
+before = [x for x in shown() if re.search(r'legendas$|cortes$|a menos$', x)]; print(before)
+def project(kind='project_state'):
+    p = sh(f'ls -t /data/data/{app}/files/automatic_editor/*/{kind}.json').split('\n')[0].strip()
+    return json.loads(sh(f"cat '{p}'"))
+old = project()
+
+# 2. Atualiza e abre o projeto antigo.
+print(adb('install', '-r', f'{d}/novo.apk')); launch()
+tap('video_teste.*'); tap('Gerar legendas automaticamente'); wait(r'\d+ legendas')
+after = [x for x in shown() if re.search(r'legendas$|cortes$|a menos$', x)]; assert before == after, (before, after); ok('projeto antigo abriu igual')
+tap('Aplicar cortes', scroll=True); wait('Vídeo final', 300, err); ok('o vídeo antigo gera o MP4 na versão nova')
+back(); back()
+
+# 3. Vídeo novo, do zero, na versão nova: tem que sair igual ao da 0.6.0.
+tap('Importar vídeo'); tap('video_teste.*'); tap('Gerar legendas automaticamente'); tap('Analisar e editar')
+wait(r'\d+ legendas', 1200, err); new = project()
+assert new['timeline'] == old['timeline'], (new['timeline'], old['timeline'])
+key = 'cues' if 'cues' in old else next(k for k in old if 'cue' in k.lower() or 'legend' in k.lower())
+assert new[key] == old[key]; ok('vídeo do zero: cortes e legendas iguais aos da 0.6.0')
+back(); back()
+
+# 4. A narração.
+tap('Subir narração'); tap('narracao teste.*'); t = time.time()
+line = wait('Tinha .* e ficou com', 120, err); ok(f'{line} ({time.time()-t:.0f} s)')
+tap('Salvar'); print(shown()); tap('(?i)save|salvar', 30); wait('Narração salva', 20)
+files = sh("find /sdcard/ -name '*pronta*.m4a'").strip(); print(files); assert files
+adb('pull', files.split('\n')[0].strip(), f'{d}/salva.m4a')
+seconds = float(subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', f'{d}/salva.m4a'], capture_output=True, text=True).stdout)
+n = project('narracao'); keep = [(r['startMs'], r['endMs']) for r in n['timeline']['keepRanges']]
+assert abs(seconds * 1000 - sum(b - a for a, b in keep)) < 60; ok(f'arquivo salvo toca {seconds} s, igual ao plano'); print(keep)
+tap('Tocar'); time.sleep(3); pos = [x for x in shown() if re.fullmatch(r'\d\d:\d\d', x)]; print(pos); assert pos and pos[0] != '00:00'; ok('toca no app')
+tap('Transcrever', scroll=True); t = time.time(); wait('Copiar transcrição', 1200, err); ok(f'transcreveu em {time.time()-t:.0f} s')
+print(next(x for x in shown() if re.match(r'\d\d:\d\d,\d\d - ', x)))
+tap('Copiar transcrição'); wait('Transcrição copiada', 10); ok('copiou')
+tap('Por palavra'); text = next(x for x in shown() if re.match(r'\d\d:\d\d,\d\d  ', x))
+def out(ms):
+    total = 0
+    for a, b in keep:
+        if ms <= a: return total
+        if ms <= b: return total + ms - a
+        total += b - a
+    return total
+norm = lambda w: re.sub(r'\W', '', w.lower()); got = []
+for l in text.split('\n'):
+    m = re.match(r'(\d+):(\d+),(\d+)  (.*)', l); got.append((norm(m[4]), (int(m[1]) * 60 + int(m[2])) * 1000 + int(m[3]) * 10))
+import difflib
+true = [(norm(w['palavra']), out(w['novo'])) for w in json.load(open(f'{d}/palavras.json'))]
+off = []
+for tag, a1, a2, b1, b2 in difflib.SequenceMatcher(None, [x[0] for x in got], [x[0] for x in true]).get_opcodes():
+    if tag == 'equal': off += [got[a1 + i][1] - true[b1 + i][1] for i in range(a2 - a1)]
+off = sorted(off, key=abs); print(len(off), 'de', len(true), 'palavras certas; erro da hora: metade até', abs(off[len(off)//2]), 'ms, 90% até', abs(off[int(len(off)*.9)]), 'ms, pior', off[-1])
+tap('Rápido' if not find('Suave') else 'Suave', scroll=False) if find('Suave') else None
+back(); launch(); tap('narracao teste.*'); wait('Tinha .* e ficou com', 20); ok('reabriu a narração pronta')
+tap('Rápido'); time.sleep(6); print(wait('Tinha .* e ficou com', 60, err)); ok('trocou o ritmo')
+tap('Compartilhar'); time.sleep(4); print(shown()[:8]); print(sh('dumpsys activity activities | grep -i -m2 resumed'))
+print('TUDO CERTO')
