@@ -1,10 +1,12 @@
 # Editor Automático
 
-Aplicativo Flutter Android-first para editar vídeos com processamento local.
+Aplicativo Flutter Android-first para editar vídeos e narrações com processamento local.
 
-## Estado atual — versão 0.6.0
+## Estado atual — versão 0.7.0
 
 - Importação de vídeo e cópia para armazenamento privado.
+- Narração em áudio: corte automático das pausas ao abrir, com o áudio pronto para ouvir, salvar ou compartilhar em M4A (`narration_service.dart`).
+- Transcrição da narração para copiar, por frase ou por palavra, com os tempos do áudio já cortado.
 - Lista de projetos persistida localmente.
 - Reprodução, pausa e navegação pela duração do vídeo.
 - Extração de áudio para WAV mono 16 kHz usando FFmpeg.
@@ -51,7 +53,7 @@ O plugin Whisper exige Android API 24 ou superior. `tool/preparar_android.py` co
 
 ## Testes automatizados
 
-`test/` cobre o plano de cortes, as legendas e o atualizador. No GitHub, um Android emulado também atualiza da última versão publicada para a nova, descarta uma estragada e gera vídeos com cada fonte e estilo (`tool/testar_atualizacao.sh` e `integration_test/render_test.dart`). Quando os modelos de transcrição mudam, `tool/teste_do_motor` transcreve uma fala com o mesmo motor e as mesmas opções do app.
+`test/` cobre o plano de cortes, as legendas e o atualizador. No GitHub, um Android emulado também atualiza da última versão publicada para a nova, descarta uma estragada e gera vídeos com cada fonte e estilo e uma narração cortada (`tool/testar_atualizacao.sh` e `integration_test/render_test.dart`). Quando os modelos de transcrição mudam, `tool/teste_do_motor` transcreve uma fala com o mesmo motor e as mesmas opções do app.
 
 ## Desenvolvimento
 
@@ -70,4 +72,4 @@ O GitHub Actions executa análise, testes e montagem em cada push para `main` e 
 
 ## Armazenamento
 
-Os vídeos importados e os arquivos temporários ficam no armazenamento privado do aplicativo. Apagar os dados ou desinstalar o aplicativo remove os arquivos locais. Mantenha os originais em outro local.
+Os vídeos e áudios importados e os arquivos temporários ficam no armazenamento privado do aplicativo. Apagar os dados ou desinstalar o aplicativo remove os arquivos locais. Mantenha os originais em outro local.

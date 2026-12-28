@@ -8,6 +8,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player/video_player.dart';
 import 'pages/automatic_transcription_page.dart';
+import 'pages/narration_page.dart';
 import 'services/app_updater.dart';
 import 'widgets/update_banner.dart';
 import 'widgets/video_preview.dart';
@@ -18,14 +19,19 @@ void main() {
 }
 
 class VideoProject {
-  const VideoProject({required this.id, required this.title, required this.path, required this.addedAt});
+  const VideoProject({required this.id, required this.title, required this.path, required this.addedAt,
+    this.isAudio = false});
   final String id;
   final String title;
   final String path;
   final DateTime addedAt;
 
+  /// Uma narração. Os projetos das versões antigas são todos de vídeo.
+  final bool isAudio;
+
   Map<String, Object?> toJson() => {
     'id': id, 'title': title, 'path': path, 'addedAt': addedAt.toIso8601String(),
+    if (isAudio) 'kind': 'audio',
   };
 
   factory VideoProject.fromJson(Map<String, dynamic> json) => VideoProject(
@@ -33,6 +39,7 @@ class VideoProject {
     title: json['title'] as String,
     path: json['path'] as String,
     addedAt: DateTime.parse(json['addedAt'] as String),
+    isAudio: json['kind'] == 'audio',
   );
 }
 
@@ -107,41 +114,54 @@ class _EditorHomePageState extends State<EditorHomePage> {
     setState(() { _projects = projects; _loading = false; });
   }
 
-  Future<void> _importVideo() async {
+  Future<void> _import({required bool audio}) async {
     if (_importing) return;
     setState(() { _importing = true; _error = null; });
     try {
-      final result = await FilePicker.platform.pickFiles(type: FileType.video, allowMultiple: false, withData: false);
-      if (result == null || result.files.isEmpty) return;
+      final result = await FilePicker.platform.pickFiles(
+        type: audio ? FileType.audio : FileType.video, allowMultiple: false, withData: false);
+      if (result == null || result.files.isEmpty) {
+        // A tela de arquivos do Android abre nos recentes, que muitas vezes não mostram áudio.
+        if (audio && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            duration: Duration(seconds: 8),
+            content: Text('Não achou o áudio? Na tela de arquivos, toque nos três risquinhos no alto e escolha “Áudio” ou “Downloads”.'),
+          ));
+        }
+        return;
+      }
       final picked = result.files.single;
       final sourcePath = picked.path;
       if (sourcePath == null || sourcePath.isEmpty) {
-        throw const FileSystemException('O seletor não forneceu um caminho acessível para o vídeo.');
+        throw const FileSystemException('O seletor não forneceu um caminho acessível para o arquivo.');
       }
       final source = File(sourcePath);
       if (!await source.exists()) throw const FileSystemException('O arquivo selecionado não existe.');
       final appDir = await getApplicationDocumentsDirectory();
-      final mediaDir = Directory('${appDir.path}/videos');
+      final mediaDir = Directory('${appDir.path}/${audio ? 'audios' : 'videos'}');
       await mediaDir.create(recursive: true);
-      final ext = (picked.extension ?? 'mp4').toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+      final ext = (picked.extension ?? '').toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
       final id = DateTime.now().microsecondsSinceEpoch.toString();
-      final destination = File('${mediaDir.path}/$id.${ext.isEmpty ? 'mp4' : ext}');
+      final destination = File('${mediaDir.path}/$id.${ext.isNotEmpty ? ext : audio ? 'm4a' : 'mp4'}');
       await source.copy(destination.path);
-      final project = VideoProject(id: id, title: picked.name, path: destination.path, addedAt: DateTime.now());
+      final project = VideoProject(id: id, title: picked.name, path: destination.path,
+        addedAt: DateTime.now(), isAudio: audio);
       final updated = [project, ..._projects];
       await _store.save(updated);
       if (!mounted) return;
       setState(() => _projects = updated);
       await _openProject(project);
     } on Object catch (error) {
-      if (mounted) setState(() => _error = 'Não foi possível importar o vídeo: $error');
+      if (mounted) setState(() => _error = 'Não foi possível importar o ${audio ? 'áudio' : 'vídeo'}: $error');
     } finally {
       if (mounted) setState(() => _importing = false);
     }
   }
 
   Future<void> _openProject(VideoProject project) async {
-    await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => VideoEditorPage(project: project)));
+    await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => project.isAudio
+        ? NarrationPage(audioPath: project.path, projectId: project.id, title: project.title)
+        : VideoEditorPage(project: project)));
     await _loadProjects();
   }
 
@@ -150,7 +170,7 @@ class _EditorHomePageState extends State<EditorHomePage> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Excluir projeto?'),
-        content: Text('O vídeo “${project.title}” será removido do aplicativo.'),
+        content: Text('${project.isAudio ? 'A narração' : 'O vídeo'} “${project.title}” ${project.isAudio ? 'será removida' : 'será removido'} do aplicativo.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Excluir')),
@@ -177,11 +197,11 @@ class _EditorHomePageState extends State<EditorHomePage> {
     appBar: AppBar(title: const Text('Editor Automático'), actions: [
       IconButton(tooltip: 'Sobre', onPressed: () => showAboutDialog(
         context: context, applicationName: 'Editor Automático', applicationVersion: AppBuild.version,
-        applicationLegalese: 'Processamento local. Seus vídeos não são enviados automaticamente.',
+        applicationLegalese: 'Processamento local. Seus arquivos não são enviados automaticamente.',
       ), icon: const Icon(Icons.info_outline)),
     ]),
     floatingActionButton: FloatingActionButton.extended(
-      onPressed: _importing ? null : _importVideo,
+      onPressed: _importing ? null : () => _import(audio: false),
       icon: _importing
         ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
         : const Icon(Icons.add),
@@ -207,6 +227,18 @@ class _EditorHomePageState extends State<EditorHomePage> {
               Text('Importe um arquivo, assista e prepare seu projeto. Os arquivos ficam armazenados localmente no aplicativo.'),
             ]),
           ),
+          const SizedBox(height: 14),
+          Card(
+            margin: EdgeInsets.zero,
+            clipBehavior: Clip.antiAlias,
+            child: ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+              leading: const Icon(Icons.mic_none, size: 30),
+              title: const Text('Subir narração'),
+              subtitle: const Text('Mande só o áudio. O app corta as pausas e devolve a narração pronta.'),
+              onTap: _importing ? null : () => _import(audio: true),
+            ),
+          ),
           if (_error != null) ...[
             const SizedBox(height: 14),
             Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
@@ -224,15 +256,15 @@ class _EditorHomePageState extends State<EditorHomePage> {
               child: Column(children: [
                 Icon(Icons.video_library_outlined, size: 42),
                 SizedBox(height: 12),
-                Text('Nenhum vídeo por aqui ainda.'),
-                Text('Toque em “Importar vídeo” para começar.'),
+                Text('Nenhum projeto por aqui ainda.'),
+                Text('Suba uma narração ou importe um vídeo.'),
               ]),
             ))
           else
             ..._projects.map((project) => Card(
               margin: const EdgeInsets.only(bottom: 9),
               child: ListTile(
-                leading: const CircleAvatar(child: Icon(Icons.play_arrow)),
+                leading: CircleAvatar(child: Icon(project.isAudio ? Icons.mic_none : Icons.play_arrow)),
                 title: Text(project.title, maxLines: 1, overflow: TextOverflow.ellipsis),
                 subtitle: Text('Adicionado em ${project.addedAt.day.toString().padLeft(2, '0')}/${project.addedAt.month.toString().padLeft(2, '0')}/${project.addedAt.year}'),
                 onTap: () => _openProject(project),

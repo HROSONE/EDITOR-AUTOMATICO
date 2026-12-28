@@ -14,8 +14,8 @@ import '../widgets/caption_painter.dart';
 import 'caption_fonts.dart';
 import 'caption_look.dart';
 import 'caption_words.dart';
-import 'device_bridge.dart';
 import 'edit_timeline.dart';
+import 'speech_engine.dart';
 import 'speech_refiner.dart';
 import 'transcription_models.dart';
 
@@ -77,22 +77,9 @@ class AutomaticTranscription {
 }
 
 class AutomaticEditorService {
-  WhisperTask? _activeWhisperTask;
-  bool _cancelRequested = false;
+  final _engine = SpeechEngine();
 
-  void cancel() {
-    _cancelRequested = true;
-    _activeWhisperTask?.cancel();
-    FFmpegKit.cancel();
-  }
-
-  Future<Directory> _projectDirectory(String projectId) async {
-    final support = await getApplicationSupportDirectory();
-    final safeId = projectId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
-    final directory = Directory('${support.path}/automatic_editor/$safeId');
-    await directory.create(recursive: true);
-    return directory;
-  }
+  void cancel() => _engine.cancel();
 
   Future<AutomaticTranscription> transcribe({
     required String videoPath,
@@ -103,165 +90,30 @@ class AutomaticEditorService {
     TranscriptionModel model = TranscriptionModel.grande,
     CutPace pace = CutPace.normal,
   }) async {
-    _cancelRequested = false;
+    _engine.begin();
     final video = File(videoPath);
     if (!await video.exists()) throw const FileSystemException('O vídeo original não foi encontrado.');
     if (sourceDuration <= Duration.zero) throw StateError('A duração do vídeo é inválida.');
 
-    final workDir = await _projectDirectory(projectId);
-    final wav = File('${workDir.path}/audio_16k_mono.wav');
+    final workDir = await SpeechEngine.projectDirectory(projectId);
     onStage('Preparando áudio do vídeo…');
-    final extraction = await FFmpegKit.execute([
-      '-y', '-i', _quote(video.path), '-vn', '-ac', '1', '-ar', '16000',
-      '-c:a', 'pcm_s16le', _quote(wav.path),
-    ].join(' '));
-    final extractionCode = await extraction.getReturnCode();
-    if (_cancelRequested || ReturnCode.isCancel(extractionCode)) throw StateError('Processamento cancelado.');
-    if (!ReturnCode.isSuccess(extractionCode) || !await wav.exists() || await wav.length() < 44) {
-      throw StateError('Não foi possível extrair o áudio. ${await extraction.getOutput() ?? 'FFmpeg falhou.'}');
-    }
+    final wav = await _engine.extractSound(video.path, workDir);
+    await _engine.ensureModel(model, onStage, onProgress);
+    final speechRanges = await _engine.findSpeech(wav, onStage, onProgress);
+    final heard = await _engine.recognize(wav, workDir, model, onStage, onProgress);
 
-    // A hora fina das palavras usa uma parte do motor que, em casos raros, fecha
-    // o app. Se isso acontecer duas vezes neste vídeo, a próxima vai sem ela.
-    final attempts = File('${workDir.path}/tentativas.txt');
-    final unfinished = await attempts.exists() ? int.tryParse(await attempts.readAsString()) ?? 0 : 0;
-    final precise = unfinished < 2;
-
-    final manager = WhisperModelManager();
-    WhisperEngine? engine;
-    WhisperVad? vad;
-    try {
-      final modelFile = await _ensureModel(manager, model, onStage, onProgress);
-      onStage('Abrindo o modelo ${model.label.toLowerCase()}…');
-      onProgress(0);
-      engine = await WhisperEngine.load(modelFile.path,
-        config: WhisperConfig(useDtw: precise, dtwModel: model.alignmentPreset));
-      final samples = await WhisperAudio.readWav(wav);
-
-      onStage('Preparando o detector de voz…');
-      var vadModel = await manager.findCatalogModel(WhisperModelCatalog.sileroVad);
-      if (vadModel == null) {
-        onStage('Baixando o detector de voz…');
-        await for (final item in manager.downloadCatalogModel(WhisperModelCatalog.sileroVad)) {
-          if (_cancelRequested) throw StateError('Download cancelado.');
-          onProgress((item.fraction ?? 0.0).clamp(0.0, 1.0).toDouble());
-        }
-        vadModel = await manager.findCatalogModel(WhisperModelCatalog.sileroVad);
-      }
-      if (vadModel == null) throw StateError('O detector Silero VAD não foi instalado corretamente.');
-
-      onStage('Procurando as pausas…');
-      vad = WhisperVad.load(vadModel.path, useGpu: false, threads: 2);
-      final speech = vad.segments(samples, threshold: 0.45, minSpeechMs: 120,
-        minSilenceMs: 200, speechPadMs: 30);
-      final speechRanges = refineSpeech(samples,
-        speech.map((s) => vadRangeToTimeRange(s.start, s.end)).toList());
-
-      if (_cancelRequested) throw StateError('Processamento cancelado.');
-      onStage('Transcrevendo em português. Pode levar alguns minutos, deixe o app aberto.');
-      if (precise) await attempts.writeAsString('${unfinished + 1}', flush: true);
-      final task = engine.transcribe(samples, options: const TranscribeOptions(
-        language: 'pt', tokenTimestamps: true, threads: 4, noContext: true,
-        // Legendas curtas, que cabem em duas linhas na tela em pé.
-        maxSegmentLength: 42, splitOnWord: true, suppressNonSpeechTokens: true,
-      ));
-      _activeWhisperTask = task;
-      final subscription = task.progress.listen((value) {
-        if (!_cancelRequested) onProgress((value / 100).clamp(0.0, 1.0).toDouble());
-      });
-      late final WhisperResult result;
-      try {
-        result = await task.result;
-      } finally {
-        await subscription.cancel();
-        _activeWhisperTask = null;
-        if (precise && await attempts.exists()) await attempts.delete();
-      }
-      if (_cancelRequested) throw StateError('Transcrição cancelada.');
-
-      final words = wordsBySegment([
-        for (final segment in result.segments)
-          (text: segment.text, pieces: [
-            for (final token in segment.tokens)
-              SpokenPiece(text: token.text, start: token.start, end: token.end, mark: token.dtwTimestamp),
-          ]),
-      ]);
-      final plan = planSpeech(speechRanges, [
-        for (final (index, segment) in result.segments.indexed)
-          if (segment.text.trim().isNotEmpty && segment.end > segment.start)
-            RecognizedCue(
-              start: segment.start, end: segment.end, text: segment.text.trim(),
-              confidence: _confidence(segment), words: words[index],
-            ),
-      ]);
-      if (plan.cues.isEmpty) throw StateError('Não encontrei fala para legendar neste vídeo.');
-      final srt = SrtCodec.write(plan.cues);
-      final timeline = EditTimeline.fromSpeech(
-        sourceDuration: sourceDuration, speechRanges: plan.speech, pace: pace,
-      );
-      final srtFile = File('${workDir.path}/legendas_originais.srt');
-      await srtFile.writeAsString(srt, flush: true);
-      final transcription = AutomaticTranscription(
-        cues: plan.cues, audioPath: wav.path,
-        modelPath: modelFile.path, timeline: timeline, srtPath: srtFile.path,
-        speechRanges: plan.speech, pace: pace, refined: true, measuredWords: precise,
-      );
-      await saveProjectState(projectId: projectId, transcription: transcription);
-      onProgress(1);
-      return transcription;
-    } finally {
-      _activeWhisperTask = null;
-      vad?.dispose();
-      engine?.dispose();
-      manager.close();
-    }
-  }
-
-  /// Modelo que combina com a memória do aparelho.
-  static Future<TranscriptionModel> recommendedModel() async {
-    final memory = await DeviceBridge.totalMemoryBytes();
-    return memory != null && memory < 3000000000 ? TranscriptionModel.leve : TranscriptionModel.grande;
-  }
-
-  Future<File> _ensureModel(
-    WhisperModelManager manager, TranscriptionModel model,
-    void Function(String stage) onStage, void Function(double progress) onProgress,
-  ) async {
-    // O arquivo só ganha o nome final depois de conferido, então o tamanho basta
-    // aqui. Conferir 574 MB a cada vídeo só faria esperar.
-    final existing = await manager.find(model.fileName);
-    if (existing != null && await existing.length() == model.bytes) return existing;
-
-    final partial = File('${(await manager.directory).path}/${model.fileName}.part');
-    final already = await partial.exists() ? await partial.length() : 0;
-    if (already >= model.bytes) await partial.delete();
-    final free = await DeviceBridge.freeStorageBytes();
-    if (free != null && free < model.bytes - already + 200000000) {
-      throw StateError('Falta espaço no celular. Libere uns ${model.megabytes + 200} MB e tente de novo.');
-    }
-    final watch = Stopwatch()..start();
-    var last = -1000;
-    try {
-      await for (final item in manager.download(model.uri, model.fileName, sha256Hex: model.sha256)) {
-        if (_cancelRequested) throw StateError('Download pausado. Ele continua de onde parou.');
-        if (watch.elapsedMilliseconds - last < 200 && item.received < model.bytes) continue;
-        last = watch.elapsedMilliseconds;
-        onProgress((item.received / model.bytes).clamp(0.0, 1.0).toDouble());
-        onStage(item.received >= model.bytes
-            ? 'Conferindo o modelo baixado…'
-            : 'Baixando o modelo ${model.label.toLowerCase()}, só desta vez: '
-              '${item.received ~/ 1000000} de ${model.megabytes} MB');
-      }
-    } on FormatException {
-      throw StateError('O modelo chegou com defeito e foi descartado. Tente de novo.');
-    } on StateError {
-      rethrow;
-    } on Exception {
-      throw StateError('O download do modelo parou. Confira a internet e toque de novo: ele continua de onde parou.');
-    }
-    final installed = await manager.find(model.fileName);
-    if (installed == null) throw StateError('O modelo não foi instalado corretamente. Tente de novo.');
-    return installed;
+    final plan = planSpeech(speechRanges, heard.cues);
+    if (plan.cues.isEmpty) throw StateError('Não encontrei fala para legendar neste vídeo.');
+    final srtFile = File('${workDir.path}/legendas_originais.srt');
+    await srtFile.writeAsString(SrtCodec.write(plan.cues), flush: true);
+    final transcription = AutomaticTranscription(
+      cues: plan.cues, audioPath: wav.path, modelPath: heard.modelPath, srtPath: srtFile.path,
+      timeline: EditTimeline.fromSpeech(sourceDuration: sourceDuration, speechRanges: plan.speech, pace: pace),
+      speechRanges: plan.speech, pace: pace, refined: true, measuredWords: heard.measuredWords,
+    );
+    await saveProjectState(projectId: projectId, transcription: transcription);
+    onProgress(1);
+    return transcription;
   }
 
   /// Refaz os cortes de um projeto antigo com o som que ficou guardado, sem
@@ -284,19 +136,13 @@ class AutomaticEditorService {
     );
   }
 
-  static double _confidence(WhisperSegment segment) {
-    final words = segment.tokens.where((token) => !token.text.startsWith('[')).toList();
-    if (words.isEmpty) return 0;
-    return words.fold<double>(0, (sum, token) => sum + token.probability) / words.length;
-  }
-
   Future<void> saveProjectState({
     required String projectId,
     required AutomaticTranscription transcription,
     String? renderedVideoPath,
     CaptionLook? look,
   }) async {
-    final directory = await _projectDirectory(projectId);
+    final directory = await SpeechEngine.projectDirectory(projectId);
     final file = File('${directory.path}/project_state.json');
     await file.writeAsString(jsonEncode({
       // O texto simples continua indo junto, para as versões antigas lerem.
@@ -317,7 +163,7 @@ class AutomaticEditorService {
   }
 
   Future<Map<String, dynamic>?> loadProjectState(String projectId) async {
-    final directory = await _projectDirectory(projectId);
+    final directory = await SpeechEngine.projectDirectory(projectId);
     final file = File('${directory.path}/project_state.json');
     if (!await file.exists()) return null;
     try {
@@ -337,11 +183,11 @@ class AutomaticEditorService {
     CaptionLook look = const CaptionLook(),
     List<TimeRange> speech = const [],
   }) async {
-    _cancelRequested = false;
+    _engine.begin();
     if (timeline.keepRanges.isEmpty) throw StateError('O plano de edição não contém trechos de vídeo.');
     final source = File(videoPath);
     if (!await source.exists()) throw const FileSystemException('O vídeo original não foi encontrado.');
-    final directory = await _projectDirectory(projectId);
+    final directory = await SpeechEngine.projectDirectory(projectId);
     onStage('Verificando faixas de áudio e vídeo…');
     final probe = await FFprobeKit.getMediaInformation(videoPath);
     final media = probe.getMediaInformation();
@@ -383,14 +229,15 @@ class AutomaticEditorService {
       // nem repetir um quadro.
       final nudge = Duration(microseconds: (Duration.microsecondsPerSecond / rate.value / 8).round());
       final from = range.start > nudge ? range.start - nudge : Duration.zero;
-      final start = _seconds(from);
-      final end = _seconds(range.end - nudge);
+      final start = formatFilterSeconds(from);
+      final end = formatFilterSeconds(range.end - nudge);
       // Sem isto o som dá um estalo em cada emenda.
-      final fadeOut = _seconds(range.end - nudge - from - _audioFade);
+      final fade = formatFilterSeconds(audioFade);
+      final fadeOut = formatFilterSeconds(range.end - nudge - from - audioFade);
       graph.write('[vsrc$i]trim=start=$start:end=$end,setpts=PTS-STARTPTS[v$i];');
       if (hasAudio) {
         graph.write('[asrc$i]atrim=start=$start:end=$end,asetpts=PTS-STARTPTS,'
-          'afade=t=in:d=${_seconds(_audioFade)},afade=t=out:st=$fadeOut:d=${_seconds(_audioFade)}[a$i];');
+          'afade=t=in:d=$fade,afade=t=out:st=$fadeOut:d=$fade[a$i];');
       }
     }
     if (hasAudio) {
@@ -418,15 +265,15 @@ class AutomaticEditorService {
 
     onStage('Aplicando cortes e sincronizando legendas…');
     final command = [
-      '-y', '-i', _quote(source.path), '-filter_complex_script', _quote(filterScript.path),
+      '-y', '-i', quoteArgument(source.path), '-filter_complex_script', quoteArgument(filterScript.path),
       '-map', '[vout]',
       if (hasAudio) ...['-map', '[acat]', '-c:a', 'aac', '-b:a', '160k'],
       '-c:v', 'mpeg4', '-q:v', '3', '-pix_fmt', 'yuv420p',
-      '-movflags', '+faststart', _quote(temporary.path),
+      '-movflags', '+faststart', quoteArgument(temporary.path),
     ].join(' ');
     final session = await FFmpegKit.execute(command);
     final code = await session.getReturnCode();
-    if (_cancelRequested || ReturnCode.isCancel(code)) {
+    if (_engine.cancelled || ReturnCode.isCancel(code)) {
       if (await temporary.exists()) await temporary.delete();
       throw StateError('Renderização cancelada.');
     }
@@ -462,8 +309,6 @@ class AutomaticEditorService {
     return output;
   }
 
-  static const _audioFade = Duration(milliseconds: 12);
-
   /// Copia a fonte escolhida para uma pasta de onde o FFmpeg consegue ler. As
   /// do Android ficam de reserva, para os sinais que a fonte não tem.
   Future<Directory> _installFont(CaptionFont font) async {
@@ -495,11 +340,6 @@ class AutomaticEditorService {
     return sideways ? Size(height.toDouble(), width.toDouble()) : Size(width.toDouble(), height.toDouble());
   }
 
-  String _seconds(Duration duration) =>
-      (duration.inMicroseconds / Duration.microsecondsPerSecond).toStringAsFixed(6);
-
   String _escapeFilterPath(String path) => path
       .replaceAll(r'\', r'\\').replaceAll(':', r'\:').replaceAll("'", r"\'");
-
-  String _quote(String value) => "'${value.replaceAll("'", "'\\''")}'";
 }
