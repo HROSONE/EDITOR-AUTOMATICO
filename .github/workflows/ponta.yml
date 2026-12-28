@@ -20,7 +20,7 @@ jobs:
         id: apks
         with:
           path: /tmp/t
-          key: apks-${{ hashFiles('lib/**') }}
+          key: apks2-${{ hashFiles('lib/**') }}
       - name: Builds
         if: steps.apks.outputs.cache-hit != 'true'
         run: |
@@ -29,10 +29,14 @@ jobs:
             flutter create . --platforms=android --project-name editor_automatico > /dev/null
             python3 tool/preparar_android.py b633265c216ee03c7
             flutter pub get --enforce-lockfile > /dev/null
+            # O motor de transcrição não vem para o processador do emulador: aqui, e só aqui, ele é montado também para ele.
+            sed -i "s/'arm64-v8a', 'armeabi-v7a'/'x86_64'/" ~/.pub-cache/hosted/pub.dev/whisper_cpp_flutter_plus-0.5.1/android/build.gradle
+            grep abiFilters ~/.pub-cache/hosted/pub.dev/whisper_cpp_flutter_plus-0.5.1/android/build.gradle
             flutter build apk --release --no-tree-shake-icons --target-platform android-x64 --build-number=$2 \
               --dart-define=APP_BUILD=$2 --dart-define=APP_VERSION=t$2 --dart-define=APP_BASE=b633265c216ee03c7 \
               --dart-define=UPDATE_URL=http://10.0.2.2:8000/nada.json
             cp build/app/outputs/flutter-apk/app-release.apk /tmp/t/$1.apk
+            unzip -l /tmp/t/$1.apk | grep 'lib/.*whisper'
           }
           one novo 2
           git worktree add /tmp/velho c97812b
@@ -41,7 +45,7 @@ jobs:
         if: steps.apks.outputs.cache-hit != 'true'
         with:
           path: /tmp/t
-          key: apks-${{ hashFiles('lib/**') }}
+          key: apks2-${{ hashFiles('lib/**') }}
       - name: Voice
         run: |
           text='Um homem segurou um espirro e rasgou a própria garganta. Ele tapou o nariz, fechou a boca e a pressão não teve para onde ir. Os médicos disseram que isso é raro, mas pode acontecer com qualquer pessoa. Ele sentiu um estalo no pescoço e a voz mudou na mesma hora.'

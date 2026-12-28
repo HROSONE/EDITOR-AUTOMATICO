@@ -16,7 +16,7 @@ def find(p):
         if e and re.match(p, t, re.S): return t, b
 def fail(m):
     print('FALHOU:', m); print('\n'.join(repr(t) for t in shown()))
-    for _ in range(4): sh('input swipe 30 1200 30 300 300')
+    for _ in range(4): sh('input swipe 360 1200 30 300 300')
     time.sleep(2); print('-- mais abaixo --'); print('\n'.join(repr(t) for t in shown())); print(sh('ping -c 1 huggingface.co')[:300]); print(sh(f'ls -laR /data/data/{app}/files | tail -40'))
     print('\n'.join(l for l in adb('logcat', '-d').splitlines() if re.search(r' [EF] AndroidRuntime| flutter |FATAL|FilePicker|ANR in', l))[-6000:]); sys.exit(1)
 def wait(p, sec=60, bad=None):
@@ -33,7 +33,7 @@ def tap(p, sec=40, scroll=False):
         r = find(p)
         if r and r[1][3] - r[1][1] > 8:
             b = r[1]; sh(f'input tap {(b[0]+b[2])//2} {(b[1]+b[3])//2}'); print('toquei:', r[0].split(chr(10))[0]); time.sleep(1.5); return
-        if scroll: sh('input swipe 30 1200 30 700 400')
+        if scroll: sh('input swipe 360 1200 30 700 400')
         time.sleep(1)
     fail(f'não achei para tocar: {p}')
 def pick(button, name):
