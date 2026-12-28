@@ -9,9 +9,9 @@ jobs:
   tempo:
     strategy:
       fail-fast: false
-      matrix: {maquina: [ubuntu-24.04-arm, ubuntu-24.04]}
-    runs-on: ${{ matrix.maquina }}
-    timeout-minutes: 60
+      matrix: {versao: [nova, antiga]}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}
@@ -31,11 +31,9 @@ jobs:
           ls -l
       - name: Voice
         run: |
-          text='Um homem segurou um espirro e rasgou a própria garganta. Ele tapou o nariz com força, fechou a boca e a pressão não teve para onde ir. A dor foi muito, muito forte. Os médicos disseram que isso é raro, mas pode acontecer com qualquer pessoa. No hospital, as imagens mostraram ar solto entre os músculos do pescoço. O homem passou uma semana sem comer pela boca, tomando remédio na veia. Desde então, o conselho é simples. Quando vier a vontade, deixe o espirro sair.'
-          python3 tool/teste_do_motor/fala.py /tmp/fala.wav /tmp/fala.json "$text"
-          python3 tool/ponta/longa.py /tmp/fala /tmp/longa '{"Ele tapou":[7],"Os médicos":[4,7],"No hospital,":[5],"O homem":[8],"Quando vier":[4]}'
-          ffmpeg -v error -y -i /tmp/longa.wav -ar 16000 -ac 1 -c:a pcm_s16le /tmp/longa16.wav
-          ffprobe -v error -show_entries format=duration -of csv=p=0 /tmp/longa16.wav
+          mkdir /tmp/vozes
+          for f in tool/ponta/vozes/*.ogg; do ffmpeg -v error -i $f -ar 16000 -ac 1 -c:a pcm_s16le /tmp/vozes/$(basename $f .ogg).wav; done
+          if [ ${{ matrix.versao }} = antiga ]; then rm -r lib && git checkout dc6b8a9 -- lib; fi
       - name: Engine
         run: |
           flutter pub get --enforce-lockfile > /dev/null
