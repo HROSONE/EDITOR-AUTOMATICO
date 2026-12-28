@@ -135,6 +135,45 @@ void main() {
     expect(recording.heard.where((text) => text == 'E passou.'), hasLength(1));
   });
 
+  group('sons parecidos por acaso', () {
+    final recording = Recording(40000, [
+      (1000, 3000, 'O gato subiu no'), (5000, 6200, 'O gato subiu'), (6260, 7000, 'no telhado'),
+      (7060, 9000, 'da casa azul.'), (12000, 14000, 'E dormiu ali.'),
+    ]);
+    // O de verdade, e um falso bem no meio da frase certa.
+    final real = Restart(first: range(1000, 3000), start: ms(5000), again: range(5000, 7000), cost: 0.3);
+    final chance = Restart(first: range(6260, 7000), start: ms(7060), again: range(7060, 7800), cost: 0.75);
+
+    test('não picam a frase certa de uma repetição de verdade', () async {
+      expect(clearRestarts([real, chance]), [real]);
+      final heard = await recording.hearAll([real, chance]);
+      expect(heard.retakes.map((retake) => retake.text), ['O gato subiu no']);
+      expect(heard.cues.map((cue) => cue.text), ['O gato subiu', 'no telhado', 'da casa azul.', 'E dormiu ali.']);
+    });
+
+    test('errar três vezes o mesmo começo não é acaso', () {
+      final again = [
+        Restart(first: range(1000, 2000), start: ms(3000), again: range(3000, 4000), cost: 0.5),
+        Restart(first: range(3000, 4500), start: ms(6000), again: range(6000, 7500), cost: 0.6),
+      ];
+      expect(clearRestarts(again), again);
+    });
+  });
+
+  test('uma repetição de lado que o Whisper engoliu é ouvida à parte', () async {
+    // A segunda é menos parecida e corta a primeira ao meio, mas também é erro.
+    final recording = Recording(40000, [
+      (1000, 4000, 'O rei mandou chamar'), (5000, 6500, 'todos os guardas'), (7500, 9000, 'todos os guardas do castelo.'),
+      (10000, 13000, 'O rei mandou chamar todos.'),
+    ], unheard: {'todos os guardas'});
+    final heard = await recording.hearAll([
+      Restart(first: range(1000, 9000), start: ms(10000), again: range(10000, 13000), cost: 0.2),
+      Restart(first: range(5000, 6500), start: ms(7500), again: range(7500, 9000), cost: 0.7),
+    ]);
+    expect(recording.heard.where((text) => text == 'todos os guardas'), hasLength(greaterThan(1)));
+    expect(heard.cues.map((cue) => cue.text), isNot(contains('todos os guardas')));
+  });
+
   test('uma fala sem pausa vai inteira, e uma longa é dividida na pausa maior', () {
     final straight = Recording(70000, [(0, 70000, 'Sem parar.')]);
     expect(planListening(straight.samples, straight.speech, const []).single.length, ms(70000));
