@@ -16,7 +16,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with: {channel: stable, flutter-version: 3.47.9, cache: true}
       - run: sudo apt-get update -q && sudo apt-get install -yq espeak-ng ffmpeg > /dev/null
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         id: apks
         with:
           path: /tmp/t
@@ -37,6 +37,11 @@ jobs:
           one novo 2
           git worktree add /tmp/velho c97812b
           cd /tmp/velho && one velho 1
+      - uses: actions/cache/save@v4
+        if: steps.apks.outputs.cache-hit != 'true'
+        with:
+          path: /tmp/t
+          key: apks-${{ hashFiles('lib/**') }}
       - name: Voice
         run: |
           text='Um homem segurou um espirro e rasgou a própria garganta. Ele tapou o nariz, fechou a boca e a pressão não teve para onde ir. Os médicos disseram que isso é raro, mas pode acontecer com qualquer pessoa. Ele sentiu um estalo no pescoço e a voz mudou na mesma hora.'

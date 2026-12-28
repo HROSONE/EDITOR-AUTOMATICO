@@ -16,7 +16,7 @@ def find(p):
         if e and re.match(p, t, re.S): return t, b
 def fail(m):
     print('FALHOU:', m); print('\n'.join(repr(t) for t in shown()))
-    print('\n'.join(l for l in adb('logcat', '-d').splitlines() if re.search(r' [EF] AndroidRuntime| flutter |FATAL|FilePicker| E ', l))[-6000:]); sys.exit(1)
+    print('\n'.join(l for l in adb('logcat', '-d').splitlines() if re.search(r' [EF] AndroidRuntime| flutter |FATAL|FilePicker|ANR in', l))[-6000:]); sys.exit(1)
 def wait(p, sec=60, bad=None):
     end = time.time() + sec
     while time.time() < end:
@@ -34,18 +34,26 @@ def tap(p, sec=40, scroll=False):
         if scroll: sh('input swipe 30 1200 30 700 400')
         time.sleep(1)
     fail(f'não achei para tocar: {p}')
+def pick(button, name):
+    # Um celular simulado lento às vezes perde o toque: tenta de novo se nada abriu.
+    for _ in range(4):
+        tap(button); end = time.time() + 15
+        while time.time() < end:
+            if find(name): return tap(name)
+            time.sleep(1)
+    fail(f'{button} não abriu a escolha de arquivo')
 def back(): sh('input keyevent 4'); time.sleep(2)
-def launch(): sh(f'am force-stop {app}'); sh(f'am start -W -n {app}/.MainActivity'); wait('Seus projetos|Importar vídeo')
+def launch(): sh(f'am force-stop {app}'); sh(f'am start -W -n {app}/.MainActivity'); wait('Seus projetos|Importar vídeo'); time.sleep(4)
 def ok(m): print('OK:', m, flush=True)
 adb('root'); time.sleep(3); adb('wait-for-device')
-sh('wm size 720x1560'); sh('wm density 280'); time.sleep(3)
+sh('wm size 720x1560'); sh('wm density 280'); time.sleep(20)
 for f, t in [('narracao teste.m4a', '/sdcard/Music/'), ('video_teste.mp4', '/sdcard/Movies/')]: adb('push', f'{d}/{f}', t)
 sh('content call --uri content://media --method scan_volume --arg external_primary')
 err = r'Não foi|Não conse|Falhou|Exception|parou'
 
 # 1. Versão que está no celular dele: um projeto de vídeo analisado.
 print(adb('install', '-r', f'{d}/velho.apk')); launch()
-tap('Importar vídeo'); tap('video_teste.*'); tap('Gerar legendas automaticamente'); tap('Leve')
+pick('Importar vídeo', 'video_teste.*'); tap('Gerar legendas automaticamente'); tap('Leve')
 tap('Analisar e editar'); t = time.time(); wait(r'\d+ legendas', 1200, err); ok(f'0.6.0 analisou o vídeo em {time.time()-t:.0f} s')
 before = [x for x in shown() if re.search(r'legendas$|cortes$|a menos$', x)]; print(before)
 def project(kind='project_state'):
@@ -61,7 +69,7 @@ tap('Aplicar cortes', scroll=True); wait('Vídeo final', 300, err); ok('o vídeo
 back(); back()
 
 # 3. Vídeo novo, do zero, na versão nova: tem que sair igual ao da 0.6.0.
-tap('Importar vídeo'); tap('video_teste.*'); tap('Gerar legendas automaticamente'); tap('Analisar e editar')
+pick('Importar vídeo', 'video_teste.*'); tap('Gerar legendas automaticamente'); tap('Analisar e editar')
 wait(r'\d+ legendas', 1200, err); new = project()
 assert new['timeline'] == old['timeline'], (new['timeline'], old['timeline'])
 key = 'cues' if 'cues' in old else next(k for k in old if 'cue' in k.lower() or 'legend' in k.lower())
@@ -69,7 +77,7 @@ assert new[key] == old[key]; ok('vídeo do zero: cortes e legendas iguais aos da
 back(); back()
 
 # 4. A narração.
-tap('Subir narração'); tap('narracao teste.*'); t = time.time()
+pick('Subir narração', 'narracao teste.*'); t = time.time()
 line = wait('Tinha .* e ficou com', 120, err); ok(f'{line} ({time.time()-t:.0f} s)')
 tap('Salvar'); print(shown()); tap('(?i)(save|salvar)$', 30); wait('Narração salva', 20)
 files = sh("find /sdcard/ -name '*pronta*.m4a'").strip(); print(files); assert files
