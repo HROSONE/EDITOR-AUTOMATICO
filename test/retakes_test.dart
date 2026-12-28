@@ -51,40 +51,111 @@ List<TimeRange> speechOf(String letters, {double speed = 1}) => [
     range((match.start * 100 / speed).round(), (match.end * 100 / speed).round()),
 ];
 
-void main() {
-  RetakeVerdict judge(String first, String again, [int pause = 900]) =>
-      judgeRetake(splitWords(first), splitWords(again), pause: ms(pause));
+/// O texto falado, com "|" onde há uma pausa de [pause] milésimos, e as falas dele.
+(List<CaptionWord>, List<TimeRange>) say(String text, {int pause = 700}) {
+  final words = <CaptionWord>[];
+  final speech = <TimeRange>[];
+  var at = 1000;
+  for (final phrase in text.split('|')) {
+    final start = at;
+    for (final word in splitWords(phrase.trim())) {
+      final end = at + 120 + word.length * 40;
+      words.add(CaptionWord(start: ms(at), end: ms(end), text: word));
+      at = end;
+    }
+    speech.add(range(start, at));
+    at += pause;
+  }
+  return (words, speech);
+}
 
+/// O que sai de [text]. Em [hints], de que palavra a que palavra o som se repete.
+List<String> removed(String text, {int pause = 700, List<(int, int)> hints = const []}) {
+  final (words, speech) = say(text, pause: pause);
+  return [
+    for (final retake in findRetakes(words, speech, hints: [
+      for (final (from, again) in hints)
+        Restart(first: TimeRange(words[from].start, words[again - 1].end), start: words[again].start, cost: 0.6),
+    ])) retake.text,
+  ];
+}
+
+void main() {
   group('pelo texto', () {
     test('uma tentativa que foi dita de novo inteira sai', () {
-      expect(judge('Ele tapou o nariz.', 'Ele tapou o nariz e fechou a boca.'), RetakeVerdict.sure);
-      expect(judge('Ele tapou o nariz e fechou', 'Ele tapou o nariz e fechou a boca bem na hora.'), RetakeVerdict.sure);
+      expect(removed('Ele tapou o nariz. | Ele tapou o nariz e fechou a boca.'), ['Ele tapou o nariz.']);
       // O Whisper erra uma letra, e a última palavra pode ter sido cortada.
-      expect(judge('Quando os alunos perguntaram eles,', 'Quando os alunos perguntaram, ele explicou.'), RetakeVerdict.sure);
-      expect(judge('Foram sete dias no bar', 'Foram 7 dias no barco remando contra o vento.'), RetakeVerdict.sure);
-      expect(judge('Ele ta', 'Ele tapou o nariz.', 300), RetakeVerdict.sure);
+      expect(removed('Quando os alunos perguntaram eles, | Quando os alunos perguntaram, ele explicou.'), hasLength(1));
+      expect(removed('Foram sete dias no bar | Foram 7 dias no barco remando contra o vento.'), hasLength(1));
       // A frase toda outra vez, depois de respirar.
-      expect(judge('O ar desceu até chegar no peito.', 'O ar desceu até chegar no peito.', 1200), RetakeVerdict.sure);
+      expect(removed('O ar desceu até chegar no peito. | O ar desceu até chegar no peito.'), hasLength(1));
+    });
+
+    test('três tentativas seguidas saem, com o resto no lugar', () {
+      const text = 'Um dia ele parou. | Ele tapou o nariz. | Ele tapou o nariz e fechou | '
+        'Ele tapou o nariz e fechou a boca. | E foi embora.';
+      final (words, speech) = say(text);
+      final found = findRetakes(words, speech);
+      expect(found.first.range.start, speech[1].start);
+      expect(found.last.range.end, speech[3].start);
+      expect(found.map((retake) => retake.text).join(' '), 'Ele tapou o nariz. Ele tapou o nariz e fechou');
+      expect(found.first.again, startsWith('Ele tapou o nariz e fechou a boca.'));
+      expect(found.every((retake) => retake.removed), isTrue);
+    });
+
+    test('quem recomeça sem parar também sai', () {
+      expect(removed('O cachorro subiu na O cachorro subiu na cama e dormiu.'), ['O cachorro subiu na']);
+      expect(removed('Ela abriu a porta, ela abriu a porta do quarto e gritou.'), ['Ela abriu a porta,']);
+    });
+
+    test('quem troca uma palavra ou outra também sai', () {
+      expect(removed('Ele achava que a chuva estava caindo nele. | Ele achava que as chuvas caíam nele.'), hasLength(1));
+      expect(removed('Ele enfiou a mão numa caixa funda e | Ele colocou a mão dentro de uma caixa funda e puxou.'),
+        hasLength(1));
+      expect(removed('Então o ladrão pegou o carro e fugiu | O ladrão pegou o carro, fugiu de noite e sumiu.'), hasLength(1));
+    });
+
+    test('quem volta duas frases atrás perde as duas', () {
+      expect(removed('O navio saiu do porto. O capitão olhou | O navio saiu do porto. O capitão olhou para trás.')
+        .join(' '), 'O navio saiu do porto. O capitão olhou');
+    });
+
+    test('o som ajuda quando a frase voltou bem diferente', () {
+      const text = 'Foram mais ou menos nove... | Foram nove meses no mar sem ver ninguém.';
+      expect(removed(text, pause: 2000), isEmpty);
+      expect(removed(text, pause: 2000, hints: [(0, 5)]), ['Foram mais ou menos nove...']);
+    });
+
+    test('uma palavra só: sai quando foi um tropeço', () {
+      expect(removed('Ele... | Ele foi embora.'), ['Ele...']);
+      expect(removed('Doze | Doze dias sem comer.'), ['Doze']);
     });
 
     test('repetir de propósito não sai', () {
-      expect(judge('Muito,', 'muito forte.', 100), RetakeVerdict.no);
-      expect(judge('Muito, muito', 'muito forte.', 200), RetakeVerdict.no);
-      expect(judge('Nunca mais.', 'Nunca mais!', 300), RetakeVerdict.doubt);
-      expect(judge('Eu não acredito nisso.', 'Eu não acredito nisso!', 400), RetakeVerdict.doubt);
+      expect(removed('A dor foi muito, muito forte.'), isEmpty);
+      expect(removed('A dor foi muito, | muito forte.', pause: 200), isEmpty);
+      expect(removed('Nunca mais. | Nunca mais!', pause: 250), isEmpty);
+      expect(removed('Aquilo custa mais que uma casa. | Mais que uma casa!'), isEmpty);
     });
 
     test('frases que só começam iguais não saem', () {
-      expect(judge('O homem entrou na sala.', 'O homem saiu correndo pela porta.'), RetakeVerdict.no);
-      expect(judge('Quando chove eu fico em casa.', 'Quando chove o rio sobe muito.'), RetakeVerdict.no);
-      expect(judge('Ele sentiu um estalo.', 'O pescoço dele inchou.'), RetakeVerdict.no);
-      expect(judge('', 'Ele tapou o nariz.'), RetakeVerdict.no);
-      expect(judge('Ele tapou o nariz.', ''), RetakeVerdict.no);
+      expect(removed('O homem entrou na sala. | O homem saiu correndo pela porta.'), isEmpty);
+      expect(removed('Quando chove eu fico em casa. | Quando chove o rio sobe muito.'), isEmpty);
+      expect(removed('Ele não tinha água. | Ele não tinha roupa. | Ele não tinha nada.', ), isEmpty);
+      expect(removed('Ele perdeu a mãe. | Ele perdeu o pai. | Ele correu para a rua.', hints: [(0, 4), (4, 8)]), isEmpty);
     });
 
-    test('quando a frase voltou diferente, só avisa', () {
-      expect(judge('Foram mais ou menos 7.', 'Foram sete dias no barco.'), RetakeVerdict.doubt);
-      expect(judge('Quando chove eu fico.', 'Quando chove eu saio.'), RetakeVerdict.doubt);
+    test('uma lista não sai, mesmo com o som parecido', () {
+      expect(removed('Ela olhou a primeira gaveta, e nada. | Ela olhou a segunda gaveta, e nada. | '
+        'Ela olhou a terceira gaveta, e achou.', hints: [(0, 7), (7, 14)]), isEmpty);
+      expect(removed('Quem vive no alto ia descer para o vale. | Quem vive no vale ia trancar a porta.',
+        hints: [(0, 9)]), isEmpty);
+    });
+
+    test('sem nada para comparar, não acha nada', () {
+      expect(findRetakes(const [], const []), isEmpty);
+      expect(removed('Oi.'), isEmpty);
+      expect(removed('... | ...'), isEmpty);
     });
   });
 
@@ -108,13 +179,11 @@ void main() {
       expect(found, hasLength(2));
       expect(found[0].first.start, ms(1600));
       expect(found[1].first.start, found[0].start);
-      expect(found[0].again.end, lessThanOrEqualTo(found[1].start));
-      expect(found[0].pause, greaterThan(ms(400)));
+      expect(found[0].start - found[0].first.end, greaterThan(ms(400)));
     });
 
     test('acha quem volta para o meio da frase', () {
       final found = find([('qwertyuiopasdfghj      ', 1), ('asdfghjklzxcvb', 1)]);
-      expect(found, hasLength(1));
       expect(found, hasLength(1));
       expect((found.single.first.start - ms(1000)).abs(), lessThan(ms(100)));
     });
@@ -128,15 +197,15 @@ void main() {
 
   // Uma fala, a tentativa, a frase certa e o resto.
   final speech = [range(1000, 2000), range(3000, 4000), range(5000, 7000), range(8000, 9000)];
-  final restart = Restart(first: speech[1], start: ms(5000), again: speech[2]);
-  Recognition recognition({String first = 'Ele tapou o nariz.'}) => Recognition(
+  Recognition recognition({String first = 'Ele tapou o nariz.', bool sure = true}) => Recognition(
     modelPath: '', measuredWords: true,
     cues: [
       heard(1000, 2000, 'Um espirro.'), heard(4900, 7000, 'Ele tapou o nariz e a boca.'), heard(8000, 9000, 'E fim.'),
     ],
-    retakes: retakesFrom([restart], {
-      restart.first: [heard(3000, 4000, first)], restart.again: [heard(5000, 7000, 'Ele tapou o nariz e a boca.')],
-    }),
+    retakes: [
+      Retake(range: range(3000, 5000), cues: [SubtitleCueData.fromWords(heard(3000, 4000, first).words)],
+        again: 'Ele tapou o nariz e a boca.', sure: sure, removed: true),
+    ],
   );
   Narration narration([Recognition? result]) => Narration(speech: speech, pace: CutPace.normal,
     timeline: EditTimeline.fromSpeech(sourceDuration: ms(10000), speechRanges: speech),
@@ -183,7 +252,7 @@ void main() {
   });
 
   test('na dúvida também corta, e volta com um toque', () {
-    final doubt = recognition(first: 'Ele logo tapou a cara, o nariz');
+    final doubt = recognition(first: 'Ele logo tapou a cara, o nariz', sure: false);
     final result = narration(doubt);
     expect(result.retakes!.single.sure, isFalse);
     expect(result.timeline.keepRanges, hasLength(3));
@@ -193,7 +262,7 @@ void main() {
   });
 
   test('uma dúvida que a versão 0.8.0 só mostrou sai ao transcrever de novo', () {
-    final doubt = recognition(first: 'Ele logo tapou a cara, o nariz');
+    final doubt = recognition(first: 'Ele logo tapou a cara, o nariz', sure: false);
     final json = {...narration(doubt).withRetake(0, removed: false).toJson()};
     json['retakes'] = [
       for (final item in json['retakes']! as List) {...item as Map<String, Object>}..remove('chosen'),

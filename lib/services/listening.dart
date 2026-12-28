@@ -1,3 +1,4 @@
+import 'dart:isolate';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -95,174 +96,109 @@ class Listening {
   }
 }
 
-/// Uma fala que é ouvida longe das parecidas: junto delas, o Whisper engole uma.
-class _Apart {
-  _Apart(this.ranges, this.family, this.like);
-  final List<TimeRange> ranges;
-
-  /// Falas da mesma família dizem a mesma coisa.
-  final int family;
-
-  /// Onde a mesma coisa é dita de novo, em qualquer das vezes.
-  final List<TimeRange> like;
-  Duration get length => ranges.fold(Duration.zero, (sum, range) => sum + range.duration);
-}
-
 const _longest = Duration(milliseconds: 28500);
-const _between = Duration(milliseconds: 1500);
-const _margin = Duration(milliseconds: 250);
+const _between = Duration(milliseconds: 400);
+const _margin = Duration(milliseconds: 200);
+const _breath = Duration(milliseconds: 250);
 
-/// Reparte a gravação no menor número de escutas. A fala vai na ordem, e o que
-/// pode ser uma tentativa de [restarts] vai separado, com um silêncio antes.
-List<Listening> planListening(Float32List samples, List<TimeRange> speech, List<Restart> restarts) {
+/// Divide a fala em frases: nas pausas e nos lugares de [splits], onde o som
+/// recomeça. Cada uma vai com um pouco do silêncio em volta.
+List<TimeRange> splitPhrases(Float32List samples, List<TimeRange> speech, Iterable<Duration> splits) {
   final total = Duration(milliseconds: samples.length ~/ 16);
   final sounds = _withLoudParts(samples, speech, total);
-  if (sounds.isEmpty) {
-    return [if (total > Duration.zero) Listening()..add([TimeRange(Duration.zero, total)])];
-  }
-
-  // As tentativas, divididas onde a pessoa recomeça.
-  final apart = <({TimeRange range, int family})>[];
-  final hulls = <TimeRange>[];
-  for (final restart in [...restarts]..sort((a, b) => a.first.start.compareTo(b.first.start))) {
-    if (hulls.isNotEmpty && restart.first.start < hulls.last.end) {
-      if (restart.again.end > hulls.last.end) hulls.last = TimeRange(hulls.last.start, restart.again.end);
+  // Sem nenhuma fala achada, ouve tudo.
+  if (sounds.isEmpty) return [if (total > Duration.zero) TimeRange(Duration.zero, total)];
+  final groups = <List<TimeRange>>[];
+  void add(TimeRange range, bool apart) {
+    if (range.duration <= Duration.zero) return;
+    if (groups.isEmpty || apart || range.start - groups.last.last.end >= _breath) {
+      groups.add([range]);
     } else {
-      hulls.add(TimeRange(restart.first.start, restart.again.end));
+      groups.last.add(range);
     }
   }
-  final edges = {for (final restart in restarts) ...[restart.first.start, restart.start]}.toList()..sort();
-  for (var i = 0; i + 1 < edges.length; i++) {
-    final range = TimeRange(edges[i], edges[i + 1]);
-    if (!restarts.any((r) => r.first.start < range.end && r.start > range.start)) continue;
-    apart.add((range: range, family: hulls.indexWhere((h) => h.start <= range.start && h.end > range.start)));
+  const near = Duration(milliseconds: 60);
+  final points = [...splits]..sort();
+  for (final range in sounds) {
+    var start = range.start;
+    var apart = points.any((point) => (point - start).abs() <= near);
+    for (final point in points) {
+      if (point <= start + near || point >= range.end - near) continue;
+      add(TimeRange(start, point), apart);
+      start = point;
+      apart = true;
+    }
+    add(TimeRange(start, range.end), apart);
   }
-
-  // Cada som com um pouco do silêncio em volta, até o meio do caminho do vizinho.
-  final units = <({TimeRange range, int? apart, Duration pause})>[];
-  final parts = <({TimeRange range, int? apart})>[
-    for (final range in speechOutside(sounds, [for (final item in apart) item.range])) (range: range, apart: null),
-    for (final (i, item) in apart.indexed)
-      for (final range in sounds)
-        if (range.start < item.range.end && range.end > item.range.start)
-          (range: TimeRange(_later(range.start, item.range.start), _earlier(range.end, item.range.end)), apart: i),
-  ]..sort((a, b) => a.range.start.compareTo(b.range.start));
-  for (final (i, part) in parts.indexed) {
-    final before = i == 0 ? part.range.start * 2 : part.range.start - parts[i - 1].range.end;
-    final after = i + 1 == parts.length ? (total - part.range.end) * 2 : parts[i + 1].range.start - part.range.end;
+  // Um pedacinho sozinho quase não é entendido: vai com o vizinho mais perto.
+  Duration voiced(List<TimeRange> group) => group.fold(Duration.zero, (sum, range) => sum + range.duration);
+  for (var i = 0; i < groups.length && groups.length > 1; i++) {
+    if (voiced(groups[i]) >= const Duration(milliseconds: 350)) continue;
+    final before = i == 0 ? null : groups[i].first.start - groups[i - 1].last.end;
+    final after = i + 1 == groups.length ? null : groups[i + 1].first.start - groups[i].last.end;
+    if (before != null && (after == null || before <= after)) {
+      if (before < const Duration(milliseconds: 500)) groups[i - 1].addAll(groups.removeAt(i--));
+    } else if (after! < const Duration(milliseconds: 500)) {
+      groups[i + 1].insertAll(0, groups.removeAt(i--));
+    }
+  }
+  final result = <TimeRange>[];
+  for (final (i, group) in groups.indexed) {
+    final before = i == 0 ? group.first.start : group.first.start - groups[i - 1].last.end;
+    final after = i + 1 == groups.length ? total - group.last.end : groups[i + 1].first.start - group.last.end;
     // Em milésimos inteiros, para dois vizinhos se encostarem sem sobra.
-    Duration half(Duration gap, bool up) =>
-        _earlier(_margin, Duration(milliseconds: (gap.inMilliseconds + (up ? 1 : 0)) ~/ 2));
-    units.add((range: TimeRange(part.range.start - half(before, false), part.range.end + half(after, true)),
-      apart: part.apart, pause: before));
+    Duration share(Duration gap, bool last, int up) =>
+        _earlier(_margin, last ? gap : Duration(milliseconds: (gap.inMilliseconds + up) ~/ 2));
+    result.add(TimeRange(
+      group.first.start - share(before, i == 0, 0), group.last.end + share(after, i + 1 == groups.length, 1)));
   }
-
-  final result = _inOrder([for (final unit in units) if (unit.apart == null) unit]);
-  _place(result, [
-    for (final (i, item) in apart.indexed)
-      if (units.any((unit) => unit.apart == i))
-        _Apart([for (final unit in units) if (unit.apart == i) unit.range], item.family, [
-          for (final r in restarts)
-            if (r.first.start >= hulls[item.family].start && r.start < hulls[item.family].end)
-              TimeRange(r.start, r.start + r.first.duration * 1.3),
-        ]),
-  ]);
   return result;
 }
 
-/// Os recomeços que podem ser ouvidos separados sem picar a frase de outro. O som
-/// às vezes se parece por acaso no meio de uma frase boa, e aí fica o mais parecido.
-List<Restart> clearRestarts(List<Restart> restarts) {
-  const near = Duration(milliseconds: 120);
-  bool inside(Duration middle, Restart r) =>
-      middle > r.first.start + near && middle < r.start + r.first.duration * 1.3 - near;
-  bool splits(Restart a, Restart b) {
-    // Errou de novo no mesmo começo: a segunda vez de uma é a primeira da outra.
-    if ((a.first.start - b.start).abs() <= near) return false;
-    return inside(a.first.start, b) || inside(a.start, b) && (a.start - b.start).abs() > near;
-  }
-
-  final result = <Restart>[];
-  for (final item in [...restarts]..sort((a, b) => a.cost.compareTo(b.cost))) {
-    if (!result.any((other) => splits(item, other) || splits(other, item))) result.add(item);
-  }
-  return result..sort((a, b) => a.start.compareTo(b.start));
-}
-
-/// Escutas só com [takes], sem juntar as que dizem a mesma coisa.
-List<Listening> _listenAgain(List<List<TimeRange>> takes, List<Restart> restarts) {
-  final result = <Listening>[];
-  _place(result, [
-    for (final (i, take) in takes.indexed)
-      _Apart(take, switch (restarts.indexWhere((r) => r.first.start < take.last.end && r.again.end > take.first.start)) {
-        -1 => -1 - i, final family => family,
-      }, const []),
-  ], strict: true);
-  return result;
-}
-
-/// As falas em ordem, trocando de escuta nas pausas maiores.
-List<Listening> _inOrder(List<({TimeRange range, int? apart, Duration pause})> units) {
-  double cut(Duration pause) => switch (pause.inMilliseconds) {
-    >= 600 => 0, >= 300 => 0.2, >= 150 => 0.5, _ => 2,
-  };
-  final cost = List.filled(units.length + 1, double.infinity)..[0] = 0;
-  final from = List.filled(units.length + 1, 0);
-  for (var end = 1; end <= units.length; end++) {
-    var length = Duration.zero;
-    for (var start = end - 1; start >= 0; start--) {
-      length += units[start].range.duration;
-      // Uma fala maior que uma escuta vai sozinha, e o motor a divide como sabe.
-      if (length > _longest && start < end - 1) break;
-      final value = cost[start] + (length / const Duration(seconds: 30)).ceil() + (start == 0 ? 0 : cut(units[start].pause));
-      if (value < cost[end]) {
-        cost[end] = value;
-        from[end] = start;
+/// Reparte as frases no menor número de escutas, sem duas vizinhas na mesma.
+///
+/// Quem erra repete logo em seguida, e o Whisper, quando ouve as duas vezes
+/// juntas, escreve uma só. Longe uma da outra, ele escreve as duas.
+List<Listening> planListening(List<TimeRange> phrases) {
+  if (phrases.isEmpty) return const [];
+  final length = phrases.fold(Duration.zero, (sum, phrase) => sum + phrase.duration + _between);
+  for (var count = max(min(2, phrases.length), (length / _longest).ceil());; count++) {
+    final windows = [for (var i = 0; i < count; i++) <int>[]];
+    final lengths = List.filled(count, Duration.zero);
+    var fits = true;
+    for (var i = 0; i < phrases.length && fits; i++) {
+      final own = phrases[i].duration;
+      int? best;
+      for (var k = 0; k < count; k++) {
+        if (windows[k].isNotEmpty && (windows[k].last == i - 1 || lengths[k] + _between + own > _longest)) continue;
+        if (best == null || lengths[k] < lengths[best]) best = k;
+      }
+      if (best == null) {
+        fits = false;
+      } else {
+        lengths[best] += own + (windows[best].isEmpty ? Duration.zero : _between);
+        windows[best].add(i);
       }
     }
+    if (!fits) continue;
+    return [
+      for (final window in windows)
+        if (window.isNotEmpty) _spread(window).fold(Listening(), (listening, i) =>
+          listening..add([phrases[i]], silence: _between)),
+    ];
   }
-  final result = <Listening>[];
-  for (var end = units.length; end > 0; end = from[end]) {
-    result.insert(0, Listening()..add([for (final unit in units.sublist(from[end], end)) unit.range]));
-  }
-  return result;
+}
+
+/// Com poucas escutas, a de duas frases antes ainda pode ser a mesma coisa.
+List<int> _spread(List<int> window) {
+  if (window.length < 4) return window;
+  final close = [for (var i = 1; i < window.length; i++) window[i] - window[i - 1]].any((gap) => gap < 3);
+  if (!close) return window;
+  return [for (var i = 0; i < window.length; i += 2) window[i], for (var i = 1; i < window.length; i += 2) window[i]];
 }
 
 extension on Duration {
   double operator /(Duration other) => inMicroseconds / other.inMicroseconds;
-}
-
-/// Encaixa cada fala de [left] onde sobra lugar, longe das parecidas, e abre
-/// outra escuta só quando não cabe.
-void _place(List<Listening> windows, List<_Apart> left, {bool strict = false}) {
-  final families = [for (final _ in windows) <int>[]];
-  bool fits(int i, _Apart item) => windows[i].length + _between + item.length <= _longest;
-  bool alike(int i, _Apart item) => families[i].contains(item.family) || windows[i].pieces.any((piece) =>
-      item.like.any((range) => piece.source.start < range.end && piece.source.end > range.start));
-  void put(int i, _Apart item) {
-    windows[i].add(item.ranges, silence: _between);
-    families[i].add(item.family);
-    left.remove(item);
-  }
-
-  for (final item in [...left]) {
-    final places = [for (var i = 0; i < windows.length; i++) if (fits(i, item) && !alike(i, item)) i]
-      ..sort((a, b) => windows[b].length.compareTo(windows[a].length));
-    if (places.isNotEmpty) put(places.first, item);
-  }
-  while (left.isNotEmpty) {
-    windows.add(Listening());
-    families.add([]);
-    final i = windows.length - 1;
-    put(i, left.first);
-    while (true) {
-      final fitting = left.where((item) => fits(i, item));
-      final next = fitting.where((item) => !families[i].contains(item.family)).firstOrNull ??
-          (strict ? null : fitting.where((item) => families[i].last != item.family).firstOrNull ?? fitting.firstOrNull);
-      if (next == null) break;
-      put(i, next);
-    }
-  }
 }
 
 /// As falas do detector mais o que soa alto fora delas: ele às vezes perde uma
@@ -326,122 +262,38 @@ List<RecognizedCue> _pick(List<RecognizedCue> cues, bool Function(Duration middl
 typedef Heard = ({List<RecognizedCue> cues, List<Retake> retakes});
 typedef Listen = Future<List<RecognizedCue>> Function(Float32List sound, void Function(double progress) onProgress);
 
+// Fora da tela principal, para ela não travar num áudio longo.
+Future<List<Retake>> _findRetakes(List<CaptionWord> words, List<TimeRange> speech, List<Restart> hints) =>
+    Isolate.run(() => findRetakes(words, speech, hints: hints));
+
 /// Ouve a gravação toda, com [listen] fazendo cada escuta, e separa as frases
-/// faladas de novo.
-Future<Heard> hear(Float32List samples, List<TimeRange> speech, List<Restart> restarts, {
+/// faladas de novo. [hints] são os lugares em que o som parece recomeçar.
+Future<Heard> hear(Float32List samples, List<TimeRange> speech, List<Restart> hints, {
   required Listen listen,
   required void Function(int part, int parts) onPart,
   required void Function(double progress) onProgress,
 }) async {
   var done = 0, planned = 0;
-  Future<List<({Piece piece, RecognizedCue cue})>> run(List<Listening> listenings) async {
+  Future<List<RecognizedCue>> run(List<Listening> listenings) async {
     planned += listenings.length;
-    final cues = <({Piece piece, RecognizedCue cue})>[];
+    final cues = <RecognizedCue>[];
     for (final listening in listenings) {
       onPart(done + 1, planned);
       onProgress(done / planned);
       final heard = listening.byPiece(
         await listen(listening.sound(samples), (progress) => onProgress((done + progress) / planned)));
-      cues.addAll([for (final (:piece, :cue) in heard) (piece: piece, cue: _fit(cue, piece, speech))]);
+      cues.addAll([for (final (:piece, :cue) in heard) _fit(cue, piece, speech)]);
       done++;
     }
-    return cues;
+    return cues..sort((a, b) => a.start.compareTo(b.start));
   }
 
-  List<RecognizedCue> inOrder(Iterable<RecognizedCue> cues) =>
-      [...cues]..sort((a, b) => a.start.compareTo(b.start));
-
-  final clear = clearRestarts(restarts);
-  final plan = planListening(samples, speech, clear);
-  var cues = inOrder((await run(plan)).map((item) => item.cue));
-
-  // Ouve [takes] de novo e troca o texto delas, se agora saiu algum.
-  Future<void> again(List<List<TimeRange>> takes, List<Restart> alike) async {
-    if (takes.isEmpty) return;
-    final fresh = [for (final item in await run(_listenAgain(takes, alike))) item.cue];
-    cues = inOrder([
-      ...cuesOutside(cues, [
-        for (final take in takes)
-          if (TimeRange(take.first.start, take.last.end) case final range when cuesWithin(fresh, range).isNotEmpty) range,
-      ]),
-      ...fresh,
-    ]);
-  }
-
-  // Uma tentativa em que quase nada foi ouvido é ouvida longe das outras.
-  await again([
-    for (final listening in plan)
-      for (final piece in listening.pieces)
-        if (clear.any((r) => r.first.start < piece.source.end && r.start > piece.source.start) &&
-            _barelyHeard(piece.source, speech, cues))
-          [piece.source],
-  ], clear);
-
-  // Os outros recomeços foram ouvidos junto com a frase. Se o Whisper engoliu uma
-  // das vezes, as duas são ouvidas à parte, só para comparar.
-  final aside = {
-    for (final restart in restarts)
-      if (!clear.contains(restart) &&
-          (_barelyHeard(restart.first, speech, cues) || _barelyHeard(restart.again, speech, cues)))
-        ...[restart.first, restart.again],
-  };
-  final apart = <TimeRange, List<RecognizedCue>>{};
-  if (aside.isNotEmpty) {
-    final fresh = await run(_listenAgain([for (final range in aside) [_withMargin(range, samples)]], restarts));
-    for (final range in aside) {
-      apart[range] = [for (final item in fresh) if (item.piece.source == _withMargin(range, samples)) item.cue];
-    }
-  }
-
-  final retakes = retakesFrom(restarts, {
-    for (final restart in restarts)
-      for (final range in [restart.first, restart.again]) range: apart[range] ?? cuesWithin(cues, range),
-  });
-  final cut = [for (final retake in retakes) retake.range];
-
-  // Quando a frase boa foi ouvida picada ou junto com a tentativa, ela é ouvida
-  // de novo inteira, como vai ficar.
-  final spoken = speechOutside(speech, cut);
-  final whole = <TimeRange>[];
-  for (final restart in restarts) {
-    final range = TimeRange(restart.first.start, restart.start);
-    final removed = cut.any((other) => other.start <= range.start && other.end >= range.end);
-    if (removed ? !apart.containsKey(restart.first) : !clear.contains(restart)) continue;
-    final sentence = _sentenceAround(range, spoken);
-    if (sentence == null || sentence.duration > const Duration(seconds: 20)) continue;
-    if (whole.isNotEmpty && sentence.start < whole.last.end) {
-      whole.last = TimeRange(_earlier(whole.last.start, sentence.start), _later(whole.last.end, sentence.end));
-    } else {
-      whole.add(sentence);
-    }
-  }
-  await again([for (final range in whole) speechOutside([range], cut)], const []);
-
-  // Separadas, as duas vezes às vezes saem escritas diferente. Agora foram
-  // ouvidas juntas, e o texto pode mostrar que era repetição mesmo.
-  final together = <Restart>[];
-  for (final restart in restarts) {
-    final range = TimeRange(restart.first.start, restart.start);
-    if (!whole.any((item) => item.start <= range.start && item.end > range.end) ||
-        cut.any((item) => item.start < range.end && item.end > range.start)) {
-      continue;
-    }
-    // Se a segunda vez também foi erro e já saiu, vale a que veio depois dela.
-    var again = restart.again;
-    for (final item in cut) {
-      if (item.start <= again.start && item.end > again.start) again = TimeRange(item.end, item.end + again.duration);
-    }
-    together.add(Restart(first: restart.first, start: restart.start, again: again, cost: restart.cost));
-  }
-  final late = retakesFrom(together, {
-    for (final restart in together)
-      for (final range in [restart.first, restart.again]) range: cuesWithin(cues, range),
-  });
+  final phrases = splitPhrases(samples, speech, [for (final hint in hints) hint.start]);
+  final cues = await run(planListening(phrases));
+  final words = [for (final cue in cues) ...cue.words]..sort((a, b) => a.start.compareTo(b.start));
+  final retakes = await _findRetakes(words, speech, hints);
   onProgress(1);
-  return (
-    cues: cuesOutside(cues, [...cut, for (final retake in late) retake.range]),
-    retakes: [...retakes, ...late]..sort((a, b) => a.range.start.compareTo(b.range.start)),
-  );
+  return (cues: cuesOutside(cues, [for (final retake in retakes) retake.range]), retakes: retakes);
 }
 
 /// O Whisper conta a pausa como começo da palavra que vem depois dela. Aqui cada
@@ -455,38 +307,4 @@ RecognizedCue _fit(RecognizedCue cue, Piece piece, List<TimeRange> speech) {
   if (spoken.isEmpty) return cue;
   final words = fitWords(cue.words, spoken);
   return RecognizedCue(start: words.first.start, end: words.last.end, text: cue.text, confidence: cue.confidence, words: words);
-}
-
-TimeRange _withMargin(TimeRange range, Float32List samples) {
-  const margin = Duration(milliseconds: 100);
-  return TimeRange(_later(Duration.zero, range.start - margin),
-    _earlier(Duration(milliseconds: samples.length ~/ 16), range.end + margin));
-}
-
-/// Da pausa antes de [range] até a pausa depois da fala que vem em seguida.
-TimeRange? _sentenceAround(TimeRange range, List<TimeRange> speech) {
-  const pause = Duration(milliseconds: 300);
-  var i = speech.indexWhere((item) => item.end > range.start);
-  var j = speech.indexWhere((item) => item.end > range.end);
-  if (i < 0) return null;
-  if (j < 0) j = speech.length - 1;
-  while (i > 0 && speech[i].start - speech[i - 1].end < pause) {
-    i--;
-  }
-  while (j + 1 < speech.length && speech[j + 1].start - speech[j].end < pause) {
-    j++;
-  }
-  const margin = Duration(milliseconds: 100);
-  return TimeRange(_later(Duration.zero, speech[i].start - margin), speech[j].end + margin);
-}
-
-/// Há fala bastante em [range] e quase nenhuma palavra: o Whisper pulou.
-bool _barelyHeard(TimeRange range, List<TimeRange> speech, List<RecognizedCue> cues) {
-  var voiced = Duration.zero;
-  for (final item in speech) {
-    final start = _later(item.start, range.start), end = _earlier(item.end, range.end);
-    if (end > start) voiced += end - start;
-  }
-  final words = cuesWithin(cues, range).fold(0, (sum, cue) => sum + cue.words.length);
-  return voiced >= const Duration(milliseconds: 400) && words < voiced.inMilliseconds / 1000;
 }
