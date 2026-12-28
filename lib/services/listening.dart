@@ -174,8 +174,8 @@ List<Listening> planListening(Float32List samples, List<TimeRange> speech, List<
 /// às vezes se parece por acaso no meio de uma frase boa, e aí fica o mais parecido.
 List<Restart> clearRestarts(List<Restart> restarts) {
   const near = Duration(milliseconds: 120);
-  bool inside(Duration point, Restart r) =>
-      point > r.first.start + near && point < r.start + r.first.duration * 1.3 - near;
+  bool inside(Duration middle, Restart r) =>
+      middle > r.first.start + near && middle < r.start + r.first.duration * 1.3 - near;
   bool splits(Restart a, Restart b) {
     // Errou de novo no mesmo começo: a segunda vez de uma é a primeira da outra.
     if ((a.first.start - b.start).abs() <= near) return false;
@@ -310,17 +310,15 @@ Duration _later(Duration a, Duration b) => a > b ? a : b;
 
 /// Só as palavras faladas dentro de [range].
 List<RecognizedCue> cuesWithin(List<RecognizedCue> cues, TimeRange range) =>
-    _pick(cues, (point) => point >= range.start && point < range.end);
+    _pick(cues, (middle) => middle >= range.start && middle < range.end);
 
 /// As palavras fora de todos os [ranges].
 List<RecognizedCue> cuesOutside(List<RecognizedCue> cues, Iterable<TimeRange> ranges) =>
-    _pick(cues, (point) => !ranges.any((range) => point >= range.start && point < range.end));
+    _pick(cues, (middle) => !ranges.any((range) => middle >= range.start && middle < range.end));
 
-/// Depois de uma pausa, o Whisper conta a pausa como começo da palavra. O fim é
-/// certeiro, então vale um ponto perto dele.
-List<RecognizedCue> _pick(List<RecognizedCue> cues, bool Function(Duration point) test) => [
+List<RecognizedCue> _pick(List<RecognizedCue> cues, bool Function(Duration middle) test) => [
   for (final cue in cues)
-    if ([for (final word in cue.words) if (test(_later((word.start + word.end) ~/ 2, word.end - const Duration(milliseconds: 200)))) word] case final words when words.isNotEmpty)
+    if ([for (final word in cue.words) if (test((word.start + word.end) ~/ 2)) word] case final words when words.isNotEmpty)
       words.length == cue.words.length ? cue : RecognizedCue(start: words.first.start, end: words.last.end,
         text: words.map((word) => word.text).join(' '), confidence: cue.confidence, words: words),
 ];
@@ -342,8 +340,9 @@ Future<Heard> hear(Float32List samples, List<TimeRange> speech, List<Restart> re
     for (final listening in listenings) {
       onPart(done + 1, planned);
       onProgress(done / planned);
-      cues.addAll(listening.byPiece(
-        await listen(listening.sound(samples), (progress) => onProgress((done + progress) / planned))));
+      final heard = listening.byPiece(
+        await listen(listening.sound(samples), (progress) => onProgress((done + progress) / planned)));
+      cues.addAll([for (final (:piece, :cue) in heard) (piece: piece, cue: _fit(cue, piece, speech))]);
       done++;
     }
     return cues;
@@ -443,6 +442,19 @@ Future<Heard> hear(Float32List samples, List<TimeRange> speech, List<Restart> re
     cues: cuesOutside(cues, [...cut, for (final retake in late) retake.range]),
     retakes: [...retakes, ...late]..sort((a, b) => a.range.start.compareTo(b.range.start)),
   );
+}
+
+/// O Whisper conta a pausa como começo da palavra que vem depois dela. Aqui cada
+/// palavra vai para dentro da fala, para se saber de que frase ela é.
+RecognizedCue _fit(RecognizedCue cue, Piece piece, List<TimeRange> speech) {
+  final spoken = [
+    for (final item in speech)
+      if (item.end > piece.source.start && item.start < piece.source.end)
+        TimeRange(_later(item.start, piece.source.start), _earlier(item.end, piece.source.end)),
+  ];
+  if (spoken.isEmpty) return cue;
+  final words = fitWords(cue.words, spoken);
+  return RecognizedCue(start: words.first.start, end: words.last.end, text: cue.text, confidence: cue.confidence, words: words);
 }
 
 TimeRange _withMargin(TimeRange range, Float32List samples) {
