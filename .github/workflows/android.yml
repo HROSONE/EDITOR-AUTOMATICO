@@ -14,10 +14,13 @@ concurrency:
   group: android-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  FLUTTER_VERSION: 3.47.9
+
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -27,93 +30,115 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-          flutter-version: 3.47.9
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
-      - name: Generate Android project
-        run: flutter create . --platforms=android --project-name editor_automatico
-      - name: Set Android SDK versions for native engines
+      - name: Prepare Android project
         run: |
-          if [ -f android/app/build.gradle.kts ]; then
-            sed -i 's/compileSdk = flutter.compileSdkVersion/compileSdk = 36/' android/app/build.gradle.kts
-            sed -i 's/minSdk = flutter.minSdkVersion/minSdk = 24/' android/app/build.gradle.kts
-          elif [ -f android/app/build.gradle ]; then
-            sed -i 's/compileSdkVersion flutter.compileSdkVersion/compileSdkVersion 36/' android/app/build.gradle
-            sed -i 's/minSdkVersion flutter.minSdkVersion/minSdkVersion 24/' android/app/build.gradle
-          fi
-      - name: Force compile SDK 36 for every Android module
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          path = Path('android/build.gradle.kts')
-          block = """// Keep Android library plugins aligned with the app compile SDK.
-          // This must stay above evaluationDependsOn(":app"): once a project has been
-          // evaluated, Gradle refuses afterEvaluate and the whole build fails.
-          subprojects {
-              afterEvaluate {
-                  val androidExtension = extensions.findByName("android")
-                  if (androidExtension != null) {
-                      val compileSdkMethod = androidExtension.javaClass.methods.firstOrNull {
-                          (it.name == "compileSdkVersion" || it.name == "setCompileSdkVersion") &&
-                          it.parameterCount == 1 &&
-                          it.parameterTypes[0] == Int::class.javaPrimitiveType
-                      }
-                      compileSdkMethod?.invoke(androidExtension, 36)
-                  }
-              }
-          }
-
-          """
-          content = path.read_text()
-          first = content.index('subprojects {')
-          path.write_text(content[:first] + block + content[first:])
-          PY
-      - name: Keep release code unshrunk
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          # The FFmpeg plugin is called from native code by class name, which code
-          # shrinking could rename or remove.
-          path = Path('android/app/build.gradle.kts')
-          content = path.read_text()
-          marker = 'signingConfig = signingConfigs.getByName("debug")'
-          assert content.count(marker) == 1, 'release build type not found'
-          path.write_text(content.replace(marker, marker + """
-                      isMinifyEnabled = false
-                      isShrinkResources = false"""))
-          PY
-      - name: Configure network permission for first model download
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          path = Path('android/app/src/main/AndroidManifest.xml')
-          content = path.read_text()
-          permission = '    <uses-permission android:name="android.permission.INTERNET" />\n'
-          if 'android.permission.INTERNET' not in content:
-              content = content.replace('<application', permission + '    <application', 1)
-              path.write_text(content)
-          PY
+          flutter create . --platforms=android --project-name editor_automatico
+          base=$(tool/base.sh "$FLUTTER_VERSION")
+          version=$(sed -n 's/^version: \([0-9.]*\).*/\1/p' pubspec.yaml)
+          python3 tool/preparar_android.py "$base"
+          echo "BASE=$base" >> "$GITHUB_ENV"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          # Sem o corte de ícones, um ícone novo funciona também em quem só atualiza o código.
+          echo "BUILD_FLAGS=--release --no-pub --no-tree-shake-icons --build-number=$GITHUB_RUN_NUMBER --dart-define=APP_BUILD=$GITHUB_RUN_NUMBER --dart-define=APP_VERSION=$version --dart-define=APP_BASE=$base" >> "$GITHUB_ENV"
       - name: Install dependencies
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
       - name: Analyze
         run: flutter analyze --no-pub
       - name: Test
         run: flutter test --no-pub
+      - name: Build APK for older phones (32-bit)
+        run: |
+          mkdir -p apk
+          flutter build apk $BUILD_FLAGS --target-platform android-arm
+          cp build/app/outputs/flutter-apk/app-release.apk apk/editor-automatico-celular-antigo.apk
+      - name: Build faster transcription engine
+        run: tool/motor_rapido.sh android/app/src/main/jniLibs/arm64-v8a
       - name: Build APK for current phones (64-bit)
         run: |
-          flutter build apk --release --no-pub --target-platform android-arm64
-          mkdir -p apk
+          flutter build apk $BUILD_FLAGS --target-platform android-arm64
           cp build/app/outputs/flutter-apk/app-release.apk apk/editor-automatico.apk
-      - name: Build APK for older phones (32-bit)
-        continue-on-error: true
+          unzip -l apk/editor-automatico.apk | grep 'lib/'
+          unzip -l apk/editor-automatico.apk | grep -q lib/arm64-v8a/libwhisper_rapido.so
+      - name: Pack the small update
         run: |
-          flutter build apk --release --no-pub --target-platform android-arm
-          cp build/app/outputs/flutter-apk/app-release.apk apk/editor-automatico-celular-antigo.apk
+          python3 tool/pacote_atualizacao.py apk "$GITHUB_RUN_NUMBER" "$VERSION" "$BASE" "$(cat NOVIDADES.txt)" \
+            "https://github.com/$GITHUB_REPOSITORY/releases/latest" \
+            arm64-v8a=apk/editor-automatico.apk armeabi-v7a=apk/editor-automatico-celular-antigo.apk
+          cat apk/atualizacao.json
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: editor-automatico-apk
-          path: apk/*.apk
+          path: apk/
           if-no-files-found: error
           retention-days: 14
+
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: Build versions 1 and 2 of the app
+        run: |
+          flutter create . --platforms=android --project-name editor_automatico
+          base=$(tool/base.sh "$FLUTTER_VERSION")
+          python3 tool/preparar_android.py "$base"
+          echo "BASE=$base" >> "$GITHUB_ENV"
+          flutter pub get --enforce-lockfile
+          mkdir -p /tmp/teste
+          for build in 2 1; do
+            flutter build apk --release --no-pub --no-tree-shake-icons --target-platform android-x64 \
+              --build-number=$build --dart-define=APP_BUILD=$build --dart-define=APP_VERSION=teste-$build \
+              --dart-define=APP_BASE=$base --dart-define=UPDATE_URL=http://10.0.2.2:8000/atualizacao.json
+            cp build/app/outputs/flutter-apk/app-release.apk /tmp/teste/$build.apk
+          done
+          python3 tool/pacote_atualizacao.py /tmp/teste/pacote 2 teste-2 "$base" Teste https://github.com x86_64=/tmp/teste/2.apk
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Update and render on an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disk-size: 6000M
+          disable-animations: true
+          script: |
+            tool/testar_atualizacao.sh /tmp/teste/1.apk /tmp/teste/pacote "$BASE"
+            adb uninstall com.example.editor_automatico
+            flutter test --no-pub integration_test/render_test.dart -d emulator-5554
+
+  publish:
+    needs: [build, emulator]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: editor-automatico-apk
+          path: apk
+      - name: Publish installer and update
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 -c "import json; print(json.load(open('apk/atualizacao.json'))['versao'])")
+          gh release create "v$version-$GITHUB_RUN_NUMBER" apk/* --target "$GITHUB_SHA" \
+            --title "Editor Automático $version" --notes-file NOVIDADES.txt

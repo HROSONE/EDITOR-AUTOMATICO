@@ -2,7 +2,7 @@
 
 Aplicativo Flutter Android-first para editar vídeos com processamento local.
 
-## Estado atual — versão 0.4.0
+## Estado atual — versão 0.5.0
 
 - Importação de vídeo e cópia para armazenamento privado.
 - Lista de projetos persistida localmente.
@@ -11,8 +11,12 @@ Aplicativo Flutter Android-first para editar vídeos com processamento local.
 - Transcrição automática em português com Whisper.cpp no próprio aparelho.
 - Detecção Silero VAD de regiões de fala e geração de um plano de cortes não destrutivo com margens de segurança.
 - Revisão do plano de cortes: pausas detectadas podem ser restauradas antes da renderização.
-- Geração de legendas SRT sincronizadas pelos timestamps do Whisper.
-- Download sob demanda do modelo multilíngue Whisper Tiny (aproximadamente 75 MB); depois do download, a inferência funciona offline.
+- Três ritmos de corte (suave, normal e rápido), com emendas sem estalo no som.
+- Geração de legendas SRT sincronizadas pelos timestamps do Whisper, com texto corrigível antes do vídeo final.
+- Seis fontes de legenda, na prévia e no vídeo (licença SIL OFL, textos em `assets/licencas`).
+- Tela cheia no vídeo original e no vídeo final.
+- Atualização pelo próprio app, baixando só o código (ver abaixo).
+- Download sob demanda do modelo Whisper Grande (large-v3-turbo, 574 MB) ou Leve (small, 190 MB); depois do download, a inferência funciona offline.
 - Exportação e compartilhamento do SRT.
 - Aplicação dos cortes planejados, concatenação de vídeo/áudio e queima das legendas no MP4.
 - Recalculo dos timestamps SRT para a timeline resultante.
@@ -24,22 +28,28 @@ Os arquivos de vídeo e áudio são processados localmente. O aplicativo não en
 
 ## Ainda precisa ser validado / evoluído
 
-- Compilação Android e execução em aparelho físico; o CI deve validar dependências, análise estática, testes e APK.
-- Retomada de uma inferência interrompida no meio; o app recupera o último estado completo salvo, não o estado interno de uma inferência nativa interrompida.
-- Ajustes finos de VAD e margens com base em vídeos reais em português.
+- Tempo e memória do modelo grande em aparelho físico.
+- Retomada de uma inferência interrompida no meio; o app recupera o último estado completo salvo.
+- Ajustes finos dos cortes com base em vídeos reais em português.
 
-**Importante:** o pipeline de cortes, sincronização e renderização foi adicionado ao código. Ainda precisa passar pelo build Android e por testes em aparelho físico; não considere o APK pronto antes dessas verificações. Não considere a versão pronta até o GitHub Actions concluir análise, testes e APK com sucesso.
+## Atualizações
+
+Cada push em `main` que passa em todos os testes vira uma [release](https://github.com/HROSONE/EDITOR-AUTOMATICO/releases/latest) com o instalador e com o código do app separado, de poucos MB. Ao abrir, o app procura a release mais nova e oferece a atualização. O texto que aparece no aviso vem de `NOVIDADES.txt`.
+
+Só o código é trocado. Quando muda o Flutter, um plugin, uma fonte ou a parte Android (`android_config/`), a base calculada por `tool/base.sh` muda e o app avisa que é preciso o instalador completo. Uma atualização que não abre três vezes seguidas é descartada, e o app volta para a versão instalada.
+
+Os instaladores são assinados com uma chave de teste, criada a cada montagem. Por isso, instalar um instalador novo exige remover o app antes.
 
 ## Motores
 
 - [whisper_cpp_flutter_plus](https://pub.dev/packages/whisper_cpp_flutter_plus): Whisper.cpp offline, timestamps e suporte VAD. O modelo não vem embutido no APK.
 - [ffmpeg_kit_flutter_new_video](https://pub.dev/packages/ffmpeg_kit_flutter_new_video): extração e processamento de mídia; variante com suporte a bibliotecas de legendas.
 
-O plugin Whisper exige Android API 24 ou superior. O workflow configura esse mínimo após gerar o projeto Android.
+O plugin Whisper exige Android API 24 ou superior. `tool/preparar_android.py` configura esse mínimo após gerar o projeto Android.
 
 ## Testes automatizados
 
-A suíte `test/edit_timeline_test.dart` valida margens de fala, plano de cortes, mapeamento temporal, serialização da timeline e retimização de legendas SRT. O workflow executa `flutter analyze`, `flutter test` e `flutter build apk --debug`.
+`test/` cobre o plano de cortes, as legendas e o atualizador. No GitHub, um Android emulado também recebe uma atualização de verdade, descarta uma estragada e gera vídeos com cada fonte (`tool/testar_atualizacao.sh` e `integration_test/render_test.dart`).
 
 ## Desenvolvimento
 
@@ -47,14 +57,14 @@ Requer Flutter stable e Android SDK:
 
 ```bash
 flutter create . --platforms=android --project-name editor_automatico
-# Defina minSdk = 24 em android/app/build.gradle(.kts)
+python3 tool/preparar_android.py "$(tool/base.sh 3.47.9)"
 flutter pub get
 flutter analyze
 flutter test
 flutter build apk --debug
 ```
 
-O GitHub Actions executa análise, testes e build de APK debug em cada push para `main` e em pull requests. O APK fica disponível como artefato quando a execução termina com sucesso.
+O GitHub Actions executa análise, testes e montagem em cada push para `main` e em pull requests.
 
 ## Armazenamento
 

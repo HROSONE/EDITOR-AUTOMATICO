@@ -8,6 +8,9 @@ import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:video_player/video_player.dart';
 import 'pages/automatic_transcription_page.dart';
+import 'services/app_updater.dart';
+import 'widgets/update_banner.dart';
+import 'widgets/video_preview.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -173,7 +176,7 @@ class _EditorHomePageState extends State<EditorHomePage> {
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Editor Automático'), actions: [
       IconButton(tooltip: 'Sobre', onPressed: () => showAboutDialog(
-        context: context, applicationName: 'Editor Automático', applicationVersion: '0.4.0',
+        context: context, applicationName: 'Editor Automático', applicationVersion: AppBuild.version,
         applicationLegalese: 'Processamento local. Seus vídeos não são enviados automaticamente.',
       ), icon: const Icon(Icons.info_outline)),
     ]),
@@ -189,6 +192,7 @@ class _EditorHomePageState extends State<EditorHomePage> {
       : RefreshIndicator(onRefresh: _loadProjects, child: ListView(
         padding: const EdgeInsets.fromLTRB(20, 12, 20, 100),
         children: [
+          const UpdateBanner(),
           Container(
             padding: const EdgeInsets.all(20),
             decoration: BoxDecoration(
@@ -238,43 +242,9 @@ class _EditorHomePageState extends State<EditorHomePage> {
                 ),
               ),
             )),
-          const SizedBox(height: 26),
-          Card(child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('Etapas do editor', style: Theme.of(context).textTheme.titleMedium),
-              const SizedBox(height: 12),
-              const _Stage(title: 'Importação e reprodução local', status: 'Disponível', done: true, icon: Icons.check_circle),
-              const _Stage(title: 'Revisão manual e exportação SRT', status: 'Disponível', done: true, icon: Icons.subtitles),
-              const _Stage(title: 'Detecção de fala e pausas (Silero VAD)', status: 'Integração adicionada', icon: Icons.graphic_eq),
-              const _Stage(title: 'Transcrição automática (Whisper)', status: 'Integração adicionada', icon: Icons.record_voice_over),
-              const _Stage(title: 'MP4 com legendas queimadas', status: 'Integração adicionada', icon: Icons.movie_creation_outlined),
-              const _Stage(title: 'Cortes automáticos + legendas sincronizadas', status: 'Implementação adicionada', icon: Icons.content_cut),
-            ]),
-          )),
         ],
       )),
     ),
-  );
-}
-
-class _Stage extends StatelessWidget {
-  const _Stage({required this.title, required this.status, required this.icon, this.done = false});
-  final String title;
-  final String status;
-  final IconData icon;
-  final bool done;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 7),
-    child: Row(children: [
-      Icon(icon, size: 20, color: done ? Colors.greenAccent : Theme.of(context).colorScheme.onSurfaceVariant),
-      const SizedBox(width: 10),
-      Expanded(child: Text(title)),
-      const SizedBox(width: 8),
-      Text(status, style: Theme.of(context).textTheme.labelSmall),
-    ]),
   );
 }
 
@@ -356,8 +326,6 @@ class _VideoEditorPageState extends State<VideoEditorPage> {
     return '$h:$m:$s,$ms';
   }
 
-  String _clock(Duration value) => '${value.inMinutes.toString().padLeft(2, '0')}:${(value.inSeconds % 60).toString().padLeft(2, '0')}';
-
   Future<void> _exportSrt() async {
     if (_cues.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Adicione pelo menos uma legenda primeiro.')));
@@ -389,32 +357,17 @@ class _VideoEditorPageState extends State<VideoEditorPage> {
       appBar: AppBar(title: Text(widget.project.title, maxLines: 1, overflow: TextOverflow.ellipsis),
         actions: [IconButton(tooltip: 'Exportar SRT', onPressed: _exportSrt, icon: const Icon(Icons.file_download_outlined))]),
       body: SafeArea(child: ListView(padding: const EdgeInsets.all(16), children: [
-        AspectRatio(aspectRatio: 16 / 9, child: DecoratedBox(
-          decoration: BoxDecoration(color: Colors.black, borderRadius: BorderRadius.circular(14)),
-          child: Center(child: _loading
-            ? const CircularProgressIndicator()
-            : _error != null
-              ? Padding(padding: const EdgeInsets.all(16), child: Text(_error!, textAlign: TextAlign.center))
-              : controller != null && controller.value.isInitialized
-                ? ClipRRect(borderRadius: BorderRadius.circular(14), child: VideoPlayer(controller))
+        if (controller != null && controller.value.isInitialized)
+          VideoPreview(controller: controller)
+        else
+          AspectRatio(aspectRatio: 16 / 9, child: DecoratedBox(
+            decoration: BoxDecoration(color: Colors.black, borderRadius: BorderRadius.circular(14)),
+            child: Center(child: _loading
+              ? const CircularProgressIndicator()
+              : _error != null
+                ? Padding(padding: const EdgeInsets.all(16), child: Text(_error!, textAlign: TextAlign.center))
                 : const Icon(Icons.videocam_off, size: 48)),
-        )),
-        if (controller != null && controller.value.isInitialized) ...[
-          const SizedBox(height: 12),
-          ValueListenableBuilder<VideoPlayerValue>(valueListenable: controller, builder: (context, value, _) {
-            final max = value.duration.inMilliseconds.toDouble().clamp(1, double.infinity).toDouble();
-            return Column(children: [
-              Slider(value: value.position.inMilliseconds.toDouble().clamp(0, max).toDouble(), max: max,
-                onChanged: (v) => controller.seekTo(Duration(milliseconds: v.round()))),
-              Row(children: [
-                Text(_clock(value.position)), const Spacer(),
-                IconButton.filled(onPressed: () => value.isPlaying ? controller.pause() : controller.play(),
-                  icon: Icon(value.isPlaying ? Icons.pause : Icons.play_arrow)),
-                const Spacer(), Text(_clock(value.duration)),
-              ]),
-            ]);
-          }),
-        ],
+          )),
         const SizedBox(height: 18),
         SizedBox(
           width: double.infinity,
@@ -449,7 +402,7 @@ class _VideoEditorPageState extends State<VideoEditorPage> {
             return Card(child: ListTile(
               leading: Text('${index + 1}'),
               title: Text(cue.text),
-              subtitle: Text('${_clock(cue.start)} – ${_clock(cue.end)}'),
+              subtitle: Text('${formatClock(cue.start)} – ${formatClock(cue.end)}'),
               onTap: () => controller?.seekTo(cue.start),
               trailing: IconButton(tooltip: 'Excluir legenda', onPressed: () => setState(() => _cues.removeAt(index)), icon: const Icon(Icons.delete_outline)),
             ));

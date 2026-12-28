@@ -14,8 +14,8 @@ void main() {
       );
 
       expect(timeline.keepRanges, hasLength(3));
-      expect(timeline.keepRanges.first.start, const Duration(milliseconds: 680));
-      expect(timeline.keepRanges.first.end, const Duration(milliseconds: 2420));
+      expect(timeline.keepRanges.first.start, const Duration(milliseconds: 890));
+      expect(timeline.keepRanges.first.end, const Duration(milliseconds: 2170));
       expect(timeline.removedRanges, hasLength(4));
       expect(timeline.outputDuration.inMilliseconds, lessThan(10000));
       expect(timeline.removedDuration.inMilliseconds, greaterThan(4000));
@@ -95,18 +95,74 @@ void main() {
       expect(vadRangeToTimeRange(const Duration(seconds: 138), const Duration(seconds: 566)),
         const TimeRange(Duration(milliseconds: 1380), Duration(milliseconds: 5660)));
     });
+  });
 
-    test('whisper ranges do not cover pauses found by the voice detector', () {
-      const vad = [
-        TimeRange(Duration(seconds: 1), Duration(seconds: 5)),
-        TimeRange(Duration(seconds: 9), Duration(seconds: 12)),
-      ];
-      const whisper = [
-        TimeRange(Duration.zero, Duration(seconds: 9)),
-        TimeRange(Duration(seconds: 9), Duration(seconds: 12)),
-        TimeRange(Duration(seconds: 15), Duration(seconds: 16)),
-      ];
-      expect(mergeSpeechSources(vad, whisper), [...vad, whisper.last]);
+  group('planSpeech', () {
+    const vad = [
+      TimeRange(Duration(seconds: 1), Duration(seconds: 5)),
+      TimeRange(Duration(seconds: 9), Duration(seconds: 12)),
+    ];
+    RecognizedCue cue(int startMs, int endMs, String text, [double confidence = 0.9]) => RecognizedCue(
+      start: Duration(milliseconds: startMs), end: Duration(milliseconds: endMs), text: text, confidence: confidence);
+
+    test('caption times never cover the pause next to the speech', () {
+      final plan = planSpeech(vad, [cue(0, 9000, 'primeira'), cue(9000, 12000, 'segunda')]);
+      expect(plan.speech, vad);
+      expect(plan.cues.first.start, const Duration(seconds: 1));
+      expect(plan.cues.first.end, const Duration(seconds: 5));
+      expect(plan.cues.last.start, const Duration(seconds: 9));
     });
+
+    test('drops text invented in silence but keeps confident speech the detector missed', () {
+      final plan = planSpeech(vad, [
+        cue(1000, 5000, 'fala'), cue(15000, 17000, 'Legendas pela comunidade', 0.3), cue(20000, 21000, 'tchau', 0.9),
+      ]);
+      expect(plan.cues.map((c) => c.text), ['fala', 'tchau']);
+      expect(plan.speech, [...vad, const TimeRange(Duration(seconds: 20), Duration(seconds: 21))]);
+    });
+
+    test('captions stay in order and never overlap', () {
+      final plan = planSpeech(vad, [cue(500, 3000, 'um'), cue(2800, 3200, 'dois'), cue(5100, 8900, 'tres'), cue(8800, 13000, 'quatro')]);
+      expect(plan.cues, hasLength(4));
+      for (var i = 0; i < plan.cues.length; i++) {
+        expect(plan.cues[i].end, greaterThan(plan.cues[i].start));
+        if (i > 0) expect(plan.cues[i].start, greaterThanOrEqualTo(plan.cues[i - 1].end));
+      }
+    });
+
+    test('a faster pace removes more and never cuts into speech', () {
+      const speech = [
+        TimeRange(Duration(milliseconds: 1000), Duration(milliseconds: 2000)),
+        TimeRange(Duration(milliseconds: 2450), Duration(milliseconds: 4000)),
+        TimeRange(Duration(milliseconds: 5200), Duration(milliseconds: 6000)),
+      ];
+      final removed = [for (final pace in CutPace.values)
+        EditTimeline.fromSpeech(sourceDuration: const Duration(seconds: 8), speechRanges: speech, pace: pace)];
+      expect(removed[0].removedDuration, lessThan(removed[1].removedDuration));
+      expect(removed[1].removedDuration, lessThan(removed[2].removedDuration));
+      for (final timeline in removed) {
+        for (final range in speech) {
+          expect(timeline.keepRanges.any((k) => k.start <= range.start && k.end >= range.end), isTrue);
+        }
+      }
+    });
+  });
+
+  test('frame rate falls on the nearest common one', () {
+    expect(pickFrameRate('2997/100').expression, '30000/1001');
+    expect(pickFrameRate('150000/5003').expression, '30000/1001');
+    expect(pickFrameRate('60/1').expression, '60');
+    expect(pickFrameRate('0/0').expression, '30');
+    expect(pickFrameRate(null).expression, '30');
+  });
+
+  test('cuts land exactly on frames', () {
+    final timeline = const EditTimeline(sourceDuration: Duration(seconds: 5), keepRanges: [
+      TimeRange(Duration(milliseconds: 1010), Duration(milliseconds: 2003)),
+    ]).snappedToFrames(30);
+    for (final value in [timeline.keepRanges.single.start, timeline.keepRanges.single.end]) {
+      final frames = value.inMicroseconds * 30 / 1000000;
+      expect((frames - frames.round()).abs(), lessThan(0.001));
+    }
   });
 }
