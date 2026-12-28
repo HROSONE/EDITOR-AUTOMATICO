@@ -21,10 +21,10 @@ jobs:
           mkdir -p /tmp/t
           one() {
             flutter create . --platforms=android --project-name editor_automatico > /dev/null
-            python3 tool/preparar_android.py b0
+            python3 tool/preparar_android.py b633265c216ee03c7
             flutter pub get --enforce-lockfile > /dev/null
             flutter build apk --release --no-tree-shake-icons --target-platform android-x64 --build-number=$2 \
-              --dart-define=APP_BUILD=$2 --dart-define=APP_VERSION=t$2 --dart-define=APP_BASE=b0 \
+              --dart-define=APP_BUILD=$2 --dart-define=APP_VERSION=t$2 --dart-define=APP_BASE=b633265c216ee03c7 \
               --dart-define=UPDATE_URL=http://10.0.2.2:8000/nada.json
             cp build/app/outputs/flutter-apk/app-release.apk /tmp/t/$1.apk
           }
