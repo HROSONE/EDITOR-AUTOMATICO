@@ -40,8 +40,9 @@ jobs:
           python3 tool/preparar_android.py "$base"
           echo "BASE=$base" >> "$GITHUB_ENV"
           echo "VERSION=$version" >> "$GITHUB_ENV"
+          # Sem --no-pub: é o pub que tira o plugin de teste da versão final.
           # Sem o corte de ícones, um ícone novo funciona também em quem só atualiza o código.
-          echo "BUILD_FLAGS=--release --no-pub --no-tree-shake-icons --build-number=$GITHUB_RUN_NUMBER --dart-define=APP_BUILD=$GITHUB_RUN_NUMBER --dart-define=APP_VERSION=$version --dart-define=APP_BASE=$base" >> "$GITHUB_ENV"
+          echo "BUILD_FLAGS=--release --no-tree-shake-icons --build-number=$GITHUB_RUN_NUMBER --dart-define=APP_BUILD=$GITHUB_RUN_NUMBER --dart-define=APP_VERSION=$version --dart-define=APP_BASE=$base" >> "$GITHUB_ENV"
       - name: Install dependencies
         run: flutter pub get --enforce-lockfile
       - name: Analyze
@@ -98,7 +99,7 @@ jobs:
           flutter pub get --enforce-lockfile
           mkdir -p /tmp/teste
           for build in 2 1; do
-            flutter build apk --release --no-pub --no-tree-shake-icons --target-platform android-x64 \
+            flutter build apk --release --no-tree-shake-icons --target-platform android-x64 \
               --build-number=$build --dart-define=APP_BUILD=$build --dart-define=APP_VERSION=teste-$build \
               --dart-define=APP_BASE=$base --dart-define=UPDATE_URL=http://10.0.2.2:8000/atualizacao.json
             cp build/app/outputs/flutter-apk/app-release.apk /tmp/teste/$build.apk
@@ -120,7 +121,7 @@ jobs:
           script: |
             tool/testar_atualizacao.sh /tmp/teste/1.apk /tmp/teste/pacote "$BASE"
             adb uninstall com.example.editor_automatico
-            flutter test --no-pub integration_test/render_test.dart -d emulator-5554
+            flutter test integration_test/render_test.dart -d emulator-5554
 
   publish:
     needs: [build, emulator]
