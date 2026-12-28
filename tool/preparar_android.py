@@ -28,6 +28,21 @@ replace(gradle, signing, signing + """
             isMinifyEnabled = false
             isShrinkResources = false""")
 
+# O plugin do FFmpeg traz bibliotecas de todos os processadores. Fica só a do
+# processador pedido em --target-platform: o instalador encolhe pela metade, e o
+# Android não escolhe uma pasta sem o motor do app.
+content = gradle.read_text()
+assert content.count('\nflutter {') == 1
+gradle.write_text(content.replace('\nflutter {', """
+val pastas = mapOf("android-arm" to "armeabi-v7a", "android-arm64" to "arm64-v8a", "android-x64" to "x86_64")
+val pedidas = (project.findProperty("target-platform") as String?)?.split(",")?.map { pastas[it] }
+if (pedidas != null) {
+    android.packaging.jniLibs.excludes +=
+        listOf("armeabi-v7a", "arm64-v8a", "x86_64", "x86").filter { it !in pedidas }.map { "lib/$it/*.so" }
+}
+
+flutter {"""))
+
 # Todos os plugins compilam com o mesmo SDK do app. Isto precisa ficar acima de
 # evaluationDependsOn(":app"): depois de um projeto ser avaliado, o Gradle recusa
 # afterEvaluate e a montagem inteira falha.
