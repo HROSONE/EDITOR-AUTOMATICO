@@ -16,6 +16,8 @@ def find(p):
         if e and re.match(p, t, re.S): return t, b
 def fail(m):
     print('FALHOU:', m); print('\n'.join(repr(t) for t in shown()))
+    for _ in range(4): sh('input swipe 30 1200 30 300 300')
+    time.sleep(2); print('-- mais abaixo --'); print('\n'.join(repr(t) for t in shown())); print(sh('ping -c 1 huggingface.co')[:300]); print(sh(f'ls -laR /data/data/{app}/files | tail -40'))
     print('\n'.join(l for l in adb('logcat', '-d').splitlines() if re.search(r' [EF] AndroidRuntime| flutter |FATAL|FilePicker|ANR in', l))[-6000:]); sys.exit(1)
 def wait(p, sec=60, bad=None):
     end = time.time() + sec
@@ -51,6 +53,10 @@ for f, t in [('narracao teste.m4a', '/sdcard/Music/'), ('video_teste.mp4', '/sdc
 sh('content call --uri content://media --method scan_volume --arg external_primary')
 err = r'Não foi|Não conse|Falhou|Exception|parou'
 
+for _ in range(30):
+    if '1 received' in sh('ping -c 1 -W 2 huggingface.co'): break
+    time.sleep(2)
+else: print('sem ping; sigo mesmo assim', sh('ping -c 1 huggingface.co 2>&1'))
 # 1. Versão que está no celular dele: um projeto de vídeo analisado.
 print(adb('install', '-r', f'{d}/velho.apk')); launch()
 pick('Importar vídeo', 'video_teste.*'); tap('Gerar legendas automaticamente'); tap('Leve')
