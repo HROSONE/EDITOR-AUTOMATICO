@@ -222,13 +222,29 @@ void main() {
     expect(planListening(Float32List(0), const [], const []), isEmpty);
   });
 
-  test('a palavra depois de uma pausa fica com a frase dela', () {
-    final cue = RecognizedCue(start: ms(1000), end: ms(4500), text: 'fim. Ele tapou', confidence: 0.8, words: [
-      CaptionWord(start: ms(1000), end: ms(1500), text: 'fim.'), CaptionWord(start: ms(1500), end: ms(3200), text: 'Ele'),
-      CaptionWord(start: ms(3200), end: ms(4500), text: 'tapou'),
-    ]);
-    expect(cuesWithin([cue], range(2950, 5000)).single.text, 'Ele tapou');
-    expect(cuesOutside([cue], [range(2950, 5000)]).single.text, 'fim.');
+  test('a palavra depois de uma pausa fica com a frase dela', () async {
+    final recording = Recording(12000, [(1000, 3000, ''), (4000, 9000, '')]);
+    final heard = await hear(recording.samples, recording.speech, [restart(recording, 0, 1)],
+      onPart: (part, parts) {}, onProgress: (_) {}, listen: (sound, _) async {
+        // A primeira palavra de cada fala já começa no silêncio antes dela.
+        final loud = <int>[];
+        for (var i = 0; i < sound.length; i += 16) {
+          if (sound[i].abs() > 0.19 && (i < 1600 || sound[i - 1600].abs() < 0.19)) loud.add(i ~/ 16);
+        }
+        final starts = [for (final (i, at) in loud.indexed) if (i == 0 || at - loud[i - 1] > 300) at];
+        return [
+          for (final at in starts)
+            RecognizedCue(start: ms(at - 400), end: ms(at + 1200), text: 'Ele tapou o nariz', confidence: 0.9, words: [
+              CaptionWord(start: ms(at - 400), end: ms(at + 150), text: 'Ele'),
+              CaptionWord(start: ms(at + 150), end: ms(at + 600), text: 'tapou'),
+              CaptionWord(start: ms(at + 600), end: ms(at + 700), text: 'o'),
+              CaptionWord(start: ms(at + 700), end: ms(at + 1200), text: 'nariz'),
+            ]),
+        ];
+      });
+    expect(heard.retakes.single.text, 'Ele tapou o nariz');
+    expect(heard.cues.single.text, 'Ele tapou o nariz');
+    expect(heard.cues.single.start, greaterThanOrEqualTo(ms(4000)));
   });
 
   test('uma legenda que atravessa a emenda é dividida em duas', () {
