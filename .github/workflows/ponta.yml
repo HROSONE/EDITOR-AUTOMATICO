@@ -1,0 +1,82 @@
+name: Ponta a ponta (temporário)
+on:
+  push:
+    branches: [teste-repeticoes]
+permissions:
+  contents: read
+jobs:
+  ponta:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix: {parte: [video, repete_audio, repete_video]}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: "17"}
+      - uses: subosito/flutter-action@v2
+        with: {channel: stable, flutter-version: 3.47.9, cache: true}
+      - run: sudo apt-get update -q && sudo apt-get install -yq espeak-ng ffmpeg > /dev/null
+      - uses: actions/cache/restore@v4
+        id: apks
+        with:
+          path: /tmp/t
+          key: rep3-${{ hashFiles('lib/**') }}
+      - name: Builds
+        if: steps.apks.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p /tmp/t
+          one() {
+            flutter create . --platforms=android --project-name editor_automatico > /dev/null
+            python3 tool/preparar_android.py b633265c216ee03c7
+            flutter pub get --enforce-lockfile > /dev/null
+            # O motor de transcrição não vem para o processador do emulador: aqui, e só aqui, ele é montado também para ele.
+            sed -i "s/'arm64-v8a', 'armeabi-v7a'/'x86_64'/" ~/.pub-cache/hosted/pub.dev/whisper_cpp_flutter_plus-0.5.1/android/build.gradle
+            grep abiFilters ~/.pub-cache/hosted/pub.dev/whisper_cpp_flutter_plus-0.5.1/android/build.gradle
+            flutter build apk --release --no-tree-shake-icons --target-platform android-x64 --build-number=$2 \
+              --dart-define=APP_BUILD=$2 --dart-define=APP_VERSION=t$2 --dart-define=APP_BASE=b633265c216ee03c7 \
+              --dart-define=UPDATE_URL=http://10.0.2.2:8000/nada.json
+            cp build/app/outputs/flutter-apk/app-release.apk /tmp/t/$1.apk
+            unzip -l /tmp/t/$1.apk | grep 'lib/.*whisper'
+          }
+          one novo 2
+          git worktree add /tmp/velho 46e8ee9
+          cd /tmp/velho && one velho 1
+      - uses: actions/cache/save@v4
+        if: steps.apks.outputs.cache-hit != 'true'
+        with:
+          path: /tmp/t
+          key: rep3-${{ hashFiles('lib/**') }}
+      - name: Voice
+        run: |
+          text='Um homem segurou um espirro e rasgou a própria garganta. Ele tapou o nariz, fechou a boca e a pressão não teve para onde ir. Os médicos disseram que isso é raro, mas pode acontecer com qualquer pessoa. Ele sentiu um estalo no pescoço e a voz mudou na mesma hora.'
+          python3 tool/teste_do_motor/fala.py /tmp/t/fala.wav /tmp/t/fala.json "$text"
+          # Abre uma pausa de 1,5 s antes de cada frase.
+          python3 tool/ponta/pausas.py /tmp/t
+          erros='Um homem segurou um espirro e rasgou a própria garganta. Ele tapou o nariz com força, fechou a boca e a pressão não teve para onde ir. A dor foi muito, muito forte. Os médicos disseram que isso é raro.'
+          python3 tool/teste_do_motor/fala.py /tmp/t/fala2.wav /tmp/t/fala2.json "$erros"
+          python3 tool/ponta/repete.py /tmp/t
+          cd /tmp/t
+          ffmpeg -v error -y -i com_erros.wav -c:a aac -b:a 128k "narracao errada.m4a"
+          ffmpeg -v error -y -f lavfi -i color=c=0x305070:s=360x640:r=30 -i com_erros.wav -shortest -c:v mpeg4 -q:v 4 -c:a aac video_errado.mp4
+          ffmpeg -v error -y -i com_pausas.wav -c:a aac -b:a 128k "narracao teste.m4a"
+          ffmpeg -v error -y -f lavfi -i color=c=0x305070:s=360x640:r=30 -i com_pausas.wav -shortest -c:v mpeg4 -q:v 4 -c:a aac video_teste.mp4
+          ls -la
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disk-size: 6000M
+          ram-size: 4096M
+          cores: 4
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot-save -dns-server 8.8.8.8,1.1.1.1
+          script: python3 tool/ponta/roteiro.py /tmp/t ${{ matrix.parte }}
