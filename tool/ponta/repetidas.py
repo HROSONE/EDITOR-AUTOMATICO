@@ -147,7 +147,7 @@ photo('6-pronto'); h = heard(); print(f'busca toda em {time.time()-start:.0f} s,
 for r in h['retakes']: print('  tirou', r['startMs'], r['endMs'], ' '.join(c['text'] for c in r['cues']), '>>', r['again'])
 p = studio(); print([length(c['keep']) for c in p['clips']]); assert len(p['clips']) == 2 and all(len(c['keep']) > 1 for c in p['clips']); ok('os dois pedaços foram cortados')
 time.sleep(3); launch(); tap('Vídeo de .*'); wait('Salvar vídeo', 40); time.sleep(3); assert heard().get('draft') is True; ok('fechou e abriu igual')
-tap('Legenda$'); time.sleep(1); tap('Criar legenda'); start = time.time(); tap('Pronto$')
+tap('Legenda$'); time.sleep(1); tap('Criar legenda'); start = time.time()
 end = time.time() + 2400
 while heard().get('draft'):
     bar()

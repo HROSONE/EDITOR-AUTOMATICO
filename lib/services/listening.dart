@@ -309,21 +309,24 @@ Future<List<Retake>> _findRetakes(List<CaptionWord> words, List<TimeRange> speec
 ///
 /// Com [known], as repetições já foram achadas antes: as que saíram do vídeo não
 /// são ouvidas outra vez, e só o texto do resto é escrito.
+///
+/// Onde o som se repete muito e o texto não confirma, [careful] ouve de novo.
 Future<Heard> hear(Float32List samples, List<TimeRange> speech, List<Restart> hints, {
   List<Retake>? known,
   required Listen listen,
+  Listen? careful,
   required void Function(int part, int parts) onPart,
   required void Function(double progress) onProgress,
 }) async {
   var done = 0, planned = 0;
-  Future<List<RecognizedCue>> run(List<Listening> listenings) async {
+  Future<List<RecognizedCue>> run(List<Listening> listenings, [Listen? other]) async {
     planned += listenings.length;
     final cues = <RecognizedCue>[];
     for (final listening in listenings) {
       onPart(done + 1, planned);
       onProgress(done / planned);
       final heard = listening.byPiece(
-        await listen(listening.sound(samples), (progress) => onProgress((done + progress) / planned)));
+        await (other ?? listen)(listening.sound(samples), (progress) => onProgress((done + progress) / planned)));
       cues.addAll([for (final (:piece, :cue) in heard) _fit(cue, piece, speech)]);
       done++;
     }
@@ -369,11 +372,39 @@ Future<Heard> hear(Float32List samples, List<TimeRange> speech, List<Restart> hi
   final phrases = splitPhrases(samples, speech, [for (final hint in hints) hint.start]);
   // O som se repete em quase toda frase falada de novo. Se não se repete em lugar
   // nenhum, ela é ouvida em ordem, e o texto ainda é conferido.
-  final cues = await run(hints.isEmpty ? planInOrder(phrases) : planListening(phrases));
-  final words = [for (final cue in cues) ...cue.words]..sort((a, b) => a.start.compareTo(b.start));
-  final retakes = await _findRetakes(words, speech, hints);
+  var cues = await run(hints.isEmpty ? planInOrder(phrases) : planListening(phrases));
+  Future<List<Retake>> search() => _findRetakes(
+    [for (final cue in cues) ...cue.words]..sort((a, b) => a.start.compareTo(b.start)), speech, hints);
+  var retakes = await search();
+  final doubts = doubtfulPhrases(phrases, hints, retakes);
+  if (doubts.isNotEmpty) {
+    final again = await run(planListening(doubts), careful);
+    // Se desta vez não se entendeu nada, vale o que já tinha sido ouvido.
+    final better = [for (final phrase in doubts) if (cuesWithin(again, phrase).isNotEmpty) phrase];
+    cues = [...cuesOutside(cues, better), for (final phrase in better) ...cuesWithin(again, phrase)]
+      ..sort((a, b) => a.start.compareTo(b.start));
+    final fresh = await search();
+    bool overlap(TimeRange a, TimeRange b) => a.start < b.end && a.end > b.start;
+    retakes = [
+      ...fresh,
+      for (final old in retakes) if (!fresh.any((item) => overlap(item.range, old.range))) old,
+    ]..sort((a, b) => a.range.start.compareTo(b.range.start));
+  }
   onProgress(1);
   return (cues: _joinSentences(cuesOutside(cues, [for (final retake in retakes) retake.range])), retakes: retakes);
+}
+
+/// As frases em volta dos lugares em que o som se repete muito e o texto não achou
+/// repetição nenhuma: ou é de propósito, ou alguma das duas vezes foi mal entendida.
+List<TimeRange> doubtfulPhrases(List<TimeRange> phrases, List<Restart> hints, List<Retake> retakes) {
+  bool gone(Duration from, Duration to) => retakes.any((retake) => retake.range.start < to && retake.range.end > from);
+  final found = <TimeRange>{};
+  for (final hint in hints) {
+    final end = hint.start + hint.first.duration;
+    if (hint.cost > 0.66 || gone(hint.first.start, hint.first.end) || gone(hint.start, end)) continue;
+    found.addAll(phrases.where((phrase) => phrase.start < end && phrase.end > hint.first.start));
+  }
+  return [...found]..sort((a, b) => a.start.compareTo(b.start));
 }
 
 /// Cada frase foi ouvida sozinha, e o Whisper não soube se ela começava ali ou

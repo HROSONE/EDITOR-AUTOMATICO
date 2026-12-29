@@ -136,13 +136,16 @@ class SpeechEngine {
         model = chosen;
       }
     }
-    return recognize(wav, speech, folder, model, onStage, onProgress, draft: model != chosen);
+    return recognize(wav, speech, folder, model, onStage, onProgress, draft: model != chosen,
+      careful: model != chosen && await _hasModel(chosen) ? chosen : null);
   }
 
   /// Transcreve [wav] em português. As frases faladas de novo dentro de [speech]
   /// saem separadas do resto do texto. Se elas já são [known], só o resto é ouvido.
+  /// O modelo [careful] tira a dúvida onde [model] pode ter entendido mal.
   Future<Recognition> recognize(File wav, List<TimeRange> speech, Directory folder, TranscriptionModel model,
-    StageCallback onStage, ProgressCallback onProgress, {List<Retake>? known, bool draft = false}) async {
+    StageCallback onStage, ProgressCallback onProgress, {List<Retake>? known, bool draft = false,
+    TranscriptionModel? careful}) async {
     // A hora fina das palavras usa uma parte do motor que, em casos raros, fecha
     // o app. Se isso acontecer duas vezes neste projeto, a próxima vai sem ela.
     final attempts = File('${folder.path}/tentativas.txt');
@@ -164,11 +167,21 @@ class SpeechEngine {
         onStage('Procurando frases faladas de novo…');
         final restarts = known != null ? const <Restart>[] : await _findRestarts(samples, speech);
         if (_cancelled) throw StateError('Processamento cancelado.');
-        final loaded = engine;
+        Future<WhisperEngine>? better;
+        Future<WhisperEngine> open(TranscriptionModel model) async {
+          final file = await ensureModel(model, onStage, onProgress);
+          // Um de cada vez, para caber na memória.
+          engine?.dispose();
+          engine = null;
+          return engine = await WhisperEngine.load(file.path,
+            config: WhisperConfig(useDtw: precise, dtwModel: model.alignmentPreset));
+        }
         final clock = Stopwatch()..start();
         heard = await hear(samples, speech, restarts, known: known, onProgress: onProgress,
           onPart: (part, parts) => onStage(listeningStage(part, parts, clock.elapsed)),
-          listen: (sound, onProgress) => _listen(loaded, sound, onProgress));
+          listen: (sound, onProgress) => _listen(engine!, sound, onProgress),
+          careful: careful == null ? null
+              : (sound, onProgress) async => _listen(await (better ??= open(careful)), sound, onProgress));
       } finally {
         if (precise && await attempts.exists()) await attempts.delete();
       }

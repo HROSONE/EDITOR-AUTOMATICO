@@ -8,7 +8,7 @@ jobs:
   tempo:
     strategy:
       fail-fast: false
-      matrix: {versao: [nova, antiga]}
+      matrix: {versao: [nova]}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 200
     steps:

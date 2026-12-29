@@ -20,6 +20,8 @@ void main() {
       }
       stdout.writeln('SAIDA   texto: ${result.cues.map((c) => c.text).join(' ')}');
     }
+    await engine.ensureModel(TranscriptionModel.grande, (_) {}, (_) {});
+    await engine.ensureModel(TranscriptionModel.leve, (_) {}, (_) {});
     final parts = <String>{};
     final clock = Stopwatch()..start();
     final found = await engine.findRepeats(wav, speech, folder, TranscriptionModel.grande, parts.add, (_) {});

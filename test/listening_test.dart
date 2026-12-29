@@ -131,6 +131,33 @@ void main() {
     }
   });
 
+  test('onde o som se repete e o texto não confirma, ouve de novo com mais cuidado', () async {
+    final again = <String>[];
+    Future<Heard> hearWith(double cost) => hear(takes.samples, takes.speech,
+      [Restart(first: takes.speech[5], start: takes.speech[6].start, cost: cost)],
+      // Da primeira vez, a tentativa é mal entendida.
+      listen: (sound, onProgress) async => [
+        for (final cue in await takes.listen(sound, onProgress))
+          if (cue.text != 'Foram mais ou menos') cue
+          else RecognizedCue(start: cue.start, end: cue.end, text: 'Quintal de barro azul', confidence: 0.3,
+            words: spreadWords(splitWords('Quintal de barro azul'), cue.start, cue.end, const [])),
+      ],
+      careful: (sound, onProgress) async {
+        final cues = await takes.listen(sound, onProgress);
+        again.addAll(cues.map((cue) => cue.text));
+        return cues;
+      },
+      onPart: (_, __) {}, onProgress: (_) {});
+    final sure = await hearWith(0.5);
+    expect(again, unorderedEquals(['Foram mais ou menos', 'Foram mais ou menos sete dias no hospital.']));
+    expect(sure.retakes.last.text, 'Foram mais ou menos');
+    expect(sure.retakes, hasLength(2));
+    expect(sure.cues, hasLength(5));
+    again.clear();
+    expect((await hearWith(0.75)).retakes, hasLength(1));
+    expect(again, isEmpty);
+  });
+
   test('uma repetição sem pausa é separada onde o som recomeça', () async {
     final recording = Recording(20000, [
       (1000, 3000, 'O gato subiu no telhado'), (3040, 7000, 'O gato subiu no telhado da casa azul.'),
