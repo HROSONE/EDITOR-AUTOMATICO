@@ -1,5 +1,6 @@
 package com.example.editor_automatico
 
+import android.Manifest
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
@@ -7,6 +8,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.util.Log
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
@@ -17,6 +19,9 @@ import java.io.File
 import java.security.MessageDigest
 
 class MainActivity : FlutterActivity() {
+    private val recorder = VoiceRecorder()
+    private var waiting: Pair<String, MethodChannel.Result>? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         loadFastTranscription()
         super.onCreate(savedInstanceState)
@@ -130,6 +135,13 @@ class MainActivity : FlutterActivity() {
                     }
                     "espacoLivre" -> result.success(filesDir.usableSpace)
                     "abrirPagina" -> result.success(openPage(call.arguments as? String))
+                    "gravar" -> startRecording(call.arguments as String, result)
+                    "pararGravacao" -> {
+                        recorder.stop()
+                        result.success(null)
+                    }
+                    "alturaDaVoz" -> result.success(recorder.level())
+                    "abrirPermissoes" -> result.success(openPermissions())
                     "reiniciar" -> {
                         result.success(true)
                         window.decorView.postDelayed({ restart() }, 200)
@@ -137,6 +149,41 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    /** Grava, pedindo antes o microfone se ele ainda não foi liberado. */
+    private fun startRecording(path: String, result: MethodChannel.Result) {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            result.success(if (recorder.start(path)) "gravando" else "falhou")
+            return
+        }
+        waiting?.second?.success("negada")
+        waiting = Pair(path, result)
+        requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MICROPHONE)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != MICROPHONE) return
+        val (path, result) = waiting ?: return
+        waiting = null
+        result.success(when {
+            grantResults.firstOrNull() != PackageManager.PERMISSION_GRANTED -> "negada"
+            recorder.start(path) -> "gravando"
+            else -> "falhou"
+        })
+    }
+
+    override fun onDestroy() {
+        recorder.stop()
+        super.onDestroy()
+    }
+
+    private fun openPermissions(): Boolean = try {
+        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+        true
+    } catch (error: Exception) {
+        false
     }
 
     private fun openPage(address: String?): Boolean {
@@ -158,6 +205,7 @@ class MainActivity : FlutterActivity() {
 
     companion object {
         private const val TAG = "EditorAutomatico"
+        private const val MICROPHONE = 7
         private var updateChecked = false
         private var updateCode: File? = null
         private var fastChecked = false

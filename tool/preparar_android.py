@@ -3,6 +3,7 @@
 Uso: python3 tool/preparar_android.py <base>
 A base é a impressão digital calculada por tool/base.sh.
 """
+import os
 import re
 import shutil
 import sys
@@ -24,6 +25,21 @@ replace(gradle, 'minSdk = flutter.minSdkVersion', 'minSdk = 24')
 # O plugin do FFmpeg é chamado pelo código nativo pelo nome da classe, que o
 # encolhimento de código poderia trocar ou remover.
 signing = 'signingConfig = signingConfigs.getByName("debug")'
+if os.environ.get('CHAVE_ARQUIVO'):
+    # A chave fixa do app: com ela, um instalador novo entra por cima do antigo.
+    # Ela só existe no segredo do GitHub, nunca no repositório.
+    replace(gradle, '    buildTypes {', '''    signingConfigs {
+        create("fixa") {
+            storeFile = file(System.getenv("CHAVE_ARQUIVO"))
+            storePassword = System.getenv("CHAVE_SENHA")
+            keyAlias = "editor"
+            keyPassword = System.getenv("CHAVE_SENHA")
+        }
+    }
+
+    buildTypes {''')
+    replace(gradle, signing, 'signingConfig = signingConfigs.getByName("fixa")')
+    signing = 'signingConfig = signingConfigs.getByName("fixa")'
 replace(gradle, signing, signing + """
             isMinifyEnabled = false
             isShrinkResources = false""")
@@ -71,6 +87,9 @@ content = manifest.read_text()
 if 'android.permission.INTERNET' not in content:
     content = content.replace('    <application',
         '    <uses-permission android:name="android.permission.INTERNET" />\n    <application', 1)
+content = content.replace('    <application', '''    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <application''', 1)
 assert re.fullmatch(r'b[0-9a-f]{16}', base), base
 assert content.count('</application>') == 1
 content = content.replace('</application>',
@@ -81,3 +100,4 @@ activities = list(app.glob('src/main/kotlin/**/MainActivity.kt'))
 assert len(activities) == 1, activities
 assert 'package com.example.editor_automatico' in activities[0].read_text()
 shutil.copy('android_config/MainActivity.kt', activities[0])
+shutil.copy('android_config/VoiceRecorder.kt', activities[0].parent)
