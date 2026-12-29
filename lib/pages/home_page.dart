@@ -98,7 +98,11 @@ class _EditorHomePageState extends State<EditorHomePage> {
     setState(() { _busy = _Busy.video; _error = null; });
     try {
       final picked = await widget.picker.pictures();
-      if (picked.isEmpty || !mounted) return;
+      if (!mounted) return;
+      if (picked.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(duration: Duration(seconds: 8), content: Text(picturesHint)));
+        return;
+      }
       final now = DateTime.now();
       final id = now.microsecondsSinceEpoch.toString();
       final files = StudioFiles(await SpeechEngine.projectDirectory(id), _tools);
