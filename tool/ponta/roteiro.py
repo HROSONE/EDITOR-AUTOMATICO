@@ -157,6 +157,7 @@ def narracao():
 def conferir(n):
     tries = json.load(open(f'{d}/erros.json')); keep = [(r['startMs'], r['endMs']) for r in n['timeline']['keepRanges']]
     print('erros:', tries); print('repetições:', json.dumps(n['retakes'], ensure_ascii=False)); print('fica:', keep)
+    print('ouviu:', ' | '.join(f"{c['startMs']} {c['text']}" for c in n['cues']))
     assert len(n['retakes']) == len(tries) == 1 and n['retakes'][0]['removed']
     a, b = [x * 1000 for x in tries[0]]
     assert not any(s < b - 200 and e > a + 100 for s, e in keep), 'sobrou da tentativa'
