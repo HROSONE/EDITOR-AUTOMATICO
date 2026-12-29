@@ -23,6 +23,14 @@ class NoGallery implements Exception {
   String toString() => 'NoGallery: $reason';
 }
 
+/// O arquivo escolhido não coube no celular ou não deixou ser lido.
+class CopyFailed implements Exception {
+  const CopyFailed(this.reason);
+  final Object reason;
+  @override
+  String toString() => 'CopyFailed: $reason';
+}
+
 typedef GalleryItem = ({String path, String name});
 
 /// Abre a tela de fotos e vídeos do Android e traz cópias do que foi escolhido.
@@ -35,6 +43,18 @@ class PhoneGallery {
 
   /// Vazio quando a pessoa desiste. [NoGallery] quando é melhor usar os arquivos.
   Future<List<GalleryItem>> pick() async {
+    try {
+      return await _choose(_photos, 'galeria');
+    } on CopyFailed catch (error) {
+      throw NoGallery(error.reason);
+    }
+  }
+
+  /// Abre a tela de arquivos já em Downloads, só com os arquivos que podem ser
+  /// de projetos guardados. Nulo quando a pessoa desiste.
+  Future<String?> pickBackup() async => (await _choose(_backups, 'guardados')).firstOrNull?.path;
+
+  static Future<List<GalleryItem>> _choose(JObject Function() screen, String place) async {
     if (!Platform.isAndroid) throw const NoGallery('não é Android');
     final cache = await getApplicationCacheDirectory();
     // Se o app fechou no meio da escolha anterior, esta vez vai pelos arquivos.
@@ -49,7 +69,7 @@ class PhoneGallery {
       _waiting?.complete(const []);
       final waiting = _waiting = Completer<List<String>>();
       _listen();
-      _open();
+      _open(screen());
       chosen = await waiting.future;
     } on Object catch (error) {
       _waiting = null;
@@ -58,18 +78,46 @@ class PhoneGallery {
       if (mark.existsSync()) mark.deleteSync();
     }
     if (chosen.isEmpty) return const [];
-    final folder = Directory('${cache.path}/file_picker/galeria-${DateTime.now().microsecondsSinceEpoch}');
+    final folder = Directory('${cache.path}/file_picker/$place-${DateTime.now().microsecondsSinceEpoch}');
     try {
       return await _bring(chosen, folder.path);
     } on Object catch (error) {
       if (folder.existsSync()) folder.deleteSync(recursive: true);
-      throw NoGallery(error);
+      throw CopyFailed(error);
     }
   }
 
-  static void _open() {
+  static void _open(JObject intent) {
     final activity = androidActivity(PlatformDispatcher.instance.engineId!);
     if (activity == null) throw const NoGallery('sem tela');
+    JClass.forName('android/app/Activity')
+      .instanceMethodId('startActivityForResult', '(Landroid/content/Intent;I)V')
+      .call(activity, jvoid.type, [intent, JValueInt(_request)]);
+  }
+
+  static JObject _backups() {
+    final intents = JClass.forName('android/content/Intent');
+    final intent = intents.constructorId('(Ljava/lang/String;)V')
+      .call<JObject>(intents, ['android.intent.action.OPEN_DOCUMENT'.toJString()]);
+    intents.instanceMethodId('addCategory', '(Ljava/lang/String;)Landroid/content/Intent;')
+      .call(intent, JObject.type, ['android.intent.category.OPENABLE'.toJString()]);
+    intents.instanceMethodId('setType', '(Ljava/lang/String;)Landroid/content/Intent;')
+      .call(intent, JObject.type, ['*/*'.toJString()]);
+    // Sem as fotos e os vídeos no meio. O último tipo é o de quem o celular não reconhece.
+    intents.instanceMethodId('putExtra', '(Ljava/lang/String;[Ljava/lang/String;)Landroid/content/Intent;')
+      .call(intent, JObject.type, ['android.intent.extra.MIME_TYPES'.toJString(), JArray.of(JString.type, [
+        for (final type in ['application/x-tar', 'application/tar', 'application/x-gtar', 'application/octet-stream'])
+          type.toJString()])]);
+    final documents = JClass.forName('android/provider/DocumentsContract');
+    final downloads = documents.staticMethodId('buildDocumentUri',
+      '(Ljava/lang/String;Ljava/lang/String;)Landroid/net/Uri;')
+      .call(documents, JObject.type, ['com.android.externalstorage.documents'.toJString(), 'primary:Download'.toJString()]);
+    intents.instanceMethodId('putExtra', '(Ljava/lang/String;Landroid/os/Parcelable;)Landroid/content/Intent;')
+      .call(intent, JObject.type, ['android.provider.extra.INITIAL_URI'.toJString(), downloads]);
+    return intent;
+  }
+
+  static JObject _photos() {
     final intents = JClass.forName('android/content/Intent');
     final intent = intents.constructorId('(Ljava/lang/String;)V')
       .call<JObject>(intents, ['android.provider.action.PICK_IMAGES'.toJString()]);
@@ -78,9 +126,7 @@ class PhoneGallery {
     // Onde o Android sabe fazer isto, os itens chegam na ordem dos toques.
     intents.instanceMethodId('putExtra', '(Ljava/lang/String;Z)Landroid/content/Intent;')
       .call(intent, JObject.type, ['android.provider.extra.PICK_IMAGES_IN_ORDER'.toJString(), true]);
-    JClass.forName('android/app/Activity')
-      .instanceMethodId('startActivityForResult', '(Landroid/content/Intent;I)V')
-      .call(activity, jvoid.type, [intent, JValueInt(_request)]);
+    return intent;
   }
 
   /// Pedir mais do que o celular aceita fecha a tela na hora.

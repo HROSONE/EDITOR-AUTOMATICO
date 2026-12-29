@@ -28,6 +28,12 @@ void main() {
         }
         expect(find.textContaining(text), findsOneWidget);
       }
+      Future<void> sheet(String text) async {
+        await until(text);
+        for (var i = 0; i < 20; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+      }
       Widget card(String folder, {List<String>? sent}) => MaterialApp(home: Scaffold(body: SingleChildScrollView(
         child: BackupCard(key: ValueKey(folder), downloads: folder, pick: () async => downloads.listSync().single.path,
           send: (path) async { sent?.add(path); expect(File(path).existsSync(), isTrue); }))));
@@ -35,7 +41,11 @@ void main() {
       await tester.pumpWidget(card(downloads.path));
       await tester.tap(find.text('Guardar agora'));
       await until('1 projeto guardado em Downloads');
+      // O mesmo app enxerga o arquivo dele e mostra na lista.
       await tester.tap(find.text('Trazer de volta'));
+      await sheet('Guardado em ');
+      expect(find.text('Procurar em outro lugar'), findsOneWidget);
+      await tester.tap(find.textContaining('Guardado em '));
       await until('já estão no app');
 
       // Numa tela baixa, a resposta sobe para onde dá para ler.
@@ -64,8 +74,18 @@ void main() {
       phone = 'depois';
       SharedPreferences.setMockInitialValues({});
       expect(await ProjectStore().load(), isEmpty);
-      await tester.pumpWidget(card(downloads.path));
+      // O Android esconde do app novo o que o antigo criou: vai pela tela de arquivos.
+      final hidden = (await Directory('${root.path}/vazia').create()).path;
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: BackupCard(downloads: hidden, pick: () async => null))));
       await tester.tap(find.text('Trazer de volta'));
+      await sheet('Toque no arquivo que começa com “projetos-editor”');
+      await tester.tap(find.text('Escolher o arquivo'));
+      await until('Nenhum arquivo foi escolhido');
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(card(hidden));
+      await tester.tap(find.text('Trazer de volta'));
+      await sheet('Escolher o arquivo');
+      await tester.tap(find.text('Escolher o arquivo'));
       await until('1 projeto voltou.');
       final back = (await ProjectStore().load()).single;
       expect((back.title, back.isStudio), ('Meu vídeo', true));
