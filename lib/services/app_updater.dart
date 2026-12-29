@@ -14,6 +14,10 @@ class AppBuild {
   static const base = String.fromEnvironment('APP_BASE');
   static const updateUrl = String.fromEnvironment('UPDATE_URL',
       defaultValue: 'https://github.com/HROSONE/EDITOR-AUTOMATICO/releases/latest/download/atualizacao.json');
+
+  /// O instalador da versão mais nova, para mandar a outra pessoa. Vai o link e
+  /// não o app deste celular, que não leva junto as atualizações pequenas.
+  static const installerUrl = 'https://github.com/HROSONE/EDITOR-AUTOMATICO/releases/latest/download/editor-automatico.apk';
 }
 
 class AppUpdate {

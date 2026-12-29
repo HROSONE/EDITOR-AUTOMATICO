@@ -1,12 +1,15 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:editor_automatico/main.dart';
 import 'package:editor_automatico/pages/home_page.dart';
+import 'package:editor_automatico/services/app_installer.dart';
 import 'package:editor_automatico/studio/palette.dart';
 import 'package:editor_automatico/studio/studio_page.dart';
 import 'package:editor_automatico/studio/studio_stage.dart';
+import 'package:editor_automatico/widgets/share_app_sheet.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -23,10 +26,24 @@ class _Picker extends StudioPicker {
   Future<PickedFile?> sound() async => null;
 }
 
+class _Installer extends AppInstaller {
+  final done = Completer<File>();
+  @override
+  void cancel() => done.completeError(const InstallerCancelled());
+  @override
+  Future<File> fetch({void Function(int received, int total)? onProgress}) {
+    onProgress?.call(14000000, 56000000);
+    return done.future;
+  }
+}
+
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
   testWidgets('abre mostrando o que o app faz e os dois jeitos de criar', (tester) async {
+    tester.view.physicalSize = const Size(1080, 2340);
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
     await tester.pumpWidget(const EditorAutomaticoApp());
     await tester.pumpAndSettle();
     expect(find.bySemanticsLabel('Editor Automático'), findsOneWidget);
@@ -34,6 +51,52 @@ void main() {
     expect(find.text('Criar vídeo'), findsOneWidget);
     expect(find.text('Só áudio'), findsOneWidget);
     expect(find.text('Seus projetos'), findsOneWidget);
+  });
+
+  testWidgets('compartilhar app manda o link do instalador', (tester) async {
+    tester.view.physicalSize = const Size(1080, 2340);
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+    MethodCall? sent;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('dev.fluttercommunity.plus/share'), (call) async { sent = call; return 'ok'; });
+    await tester.pumpWidget(const EditorAutomaticoApp());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Compartilhar app'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Mandar o link'));
+    await tester.pumpAndSettle();
+    expect(sent?.method, 'share');
+    expect((sent!.arguments as Map)['text'], endsWith('/releases/latest/download/editor-automatico.apk'));
+  });
+
+  testWidgets('compartilhar app baixa e manda o arquivo, e dá para cancelar', (tester) async {
+    MethodCall? sent;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('dev.fluttercommunity.plus/share'), (call) async { sent = call; return 'ok'; });
+    var installer = _Installer();
+    await tester.pumpWidget(MaterialApp(home: Builder(builder: (context) => TextButton(
+      onPressed: () => showShareApp(context, installer: () => installer = _Installer()), child: const Text('abrir')))));
+    await tester.tap(find.text('abrir'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Mandar o arquivo APK'));
+    await tester.pump();
+    expect(find.text('Baixando o arquivo: 14 de 56 MB'), findsOneWidget);
+    await tester.tap(find.text('Cancelar'));
+    await tester.pumpAndSettle();
+    expect(sent, isNull);
+    await tester.tap(find.text('Mandar o arquivo APK'));
+    await tester.pump();
+    installer.done.completeError(const SocketException('sem rede'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Confira a internet'), findsOneWidget);
+    await tester.tap(find.text('Mandar o arquivo APK'));
+    await tester.pump();
+    installer.done.complete(File('/tmp/editor-automatico-0.11.1.apk'));
+    await tester.pumpAndSettle();
+    expect(find.text('Mandar o arquivo APK'), findsNothing);
+    expect((sent!.arguments as Map)['paths'], ['/tmp/editor-automatico-0.11.1.apk']);
+    expect((sent!.arguments as Map)['mimeTypes'], ['application/vnd.android.package-archive']);
   });
 
   test('os projetos guardados pelas versões antigas continuam valendo', () {
@@ -117,11 +180,17 @@ void main() {
         await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 40)));
         await tester.pump(const Duration(milliseconds: 60));
       }
-      await tester.runAsync(() async {
+      Future<void> draw(String name) => tester.runAsync(() async {
         final image = await (key.currentContext!.findRenderObject()! as RenderRepaintBoundary).toImage(pixelRatio: 2.5);
         final png = await image.toByteData(format: ui.ImageByteFormat.png);
-        File('$drawings/0-inicio.png').writeAsBytesSync(png!.buffer.asUint8List());
+        File('$drawings/$name.png').writeAsBytesSync(png!.buffer.asUint8List());
       });
+      await draw('0-inicio');
+      await tester.tap(find.text('Compartilhar app'));
+      for (var i = 0; i < 6; i++) { await tester.pump(const Duration(milliseconds: 100)); }
+      await draw('0-compartilhar');
+      await tester.tapAt(const Offset(20, 60));
+      for (var i = 0; i < 6; i++) { await tester.pump(const Duration(milliseconds: 100)); }
     }
     await tester.tap(find.byIcon(Icons.more_vert).first);
     await until(() => shows(find.text('Mudar o nome')));
