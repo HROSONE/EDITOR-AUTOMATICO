@@ -12,6 +12,7 @@ import '../widgets/edit_caption_dialog.dart';
 import '../widgets/video_preview.dart';
 import 'effect_pack.dart';
 import 'effects_panel.dart';
+import 'motion_panels.dart';
 import 'palette.dart';
 import 'studio_controller.dart';
 import 'studio_ears.dart';
@@ -50,7 +51,7 @@ class PhonePicker extends StudioPicker {
 /// A tela de arquivos do Android abre no último lugar usado, que pode não ter o que a pessoa procura.
 const picturesHint = 'Não achou seus vídeos? Na tela de arquivos, toque nos três risquinhos no alto e escolha “Vídeos” ou “Imagens”.';
 
-enum _Panel { none, cut, caption, effects, volume, place, format }
+enum _Panel { none, cut, caption, effects, volume, place, format, moves, joins }
 
 /// O editor: a prévia em cima, a linha do tempo no meio e os botões embaixo.
 class StudioPage extends StatefulWidget {
@@ -278,7 +279,8 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
                       showCaption: _panel == _Panel.caption && _c.job == null),
                     if (_said case final text?) _Said(text),
                   ])))),
-                _Transport(controller: _c, onFullscreen: _fullscreen),
+                _Transport(controller: _c, onFullscreen: _fullscreen,
+                  onPoint: _panel == _Panel.none && _c.selected is MainClip ? _point : null),
                 if (_c.search case final search?) ListeningBar(job: search, onCancel: _c.cancelSearch),
                 SizedBox(height: _panel == _Panel.effects && _c.job == null
                     ? max(timeline + 96, min(432, constraints.maxHeight * 0.55)) : timeline + 96, child: _bottom(timeline)),
@@ -333,6 +335,10 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
           });
       case _Panel.format:
         return FormatPanel(controller: _c, onClose: _close);
+      case _Panel.moves:
+        return MovesPanel(controller: _c, onClose: _close, onSay: _say);
+      case _Panel.joins:
+        return JoinsPanel(controller: _c, onClose: _close, onSay: _say);
       case _Panel.volume:
         return item == null ? null : SliderPanel(controller: _c, title: 'Volume', value: item.volume, most: 2,
           icons: (Icons.volume_mute, Icons.volume_up), apply: item.withVolume, onClose: _close,
@@ -352,6 +358,15 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
     }
   }
 
+  void _point() {
+    final marked = _c.togglePoint();
+    if (marked == null) return _say('Leve o risco branco até o vídeo que você tocou.');
+    if (!marked) return _say('Ponto tirado.');
+    _say((_c.selected! as MainClip).points.length == 1
+        ? 'Ponto marcado. Agora mude o tamanho com dois dedos.'
+        : 'Outro ponto marcado. A imagem vai de um até o outro.');
+  }
+
   void _split(StudioItem item) {
     if (!_c.split(item.id)) _say('Leve o risco branco até onde você quer dividir.');
   }
@@ -361,11 +376,14 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
     if (item == null) {
       return [
         _Tool(Icons.content_cut, 'Corte automático', () => _cut(null), strong: true),
-        _Tool(Icons.subtitles_outlined, 'Legenda', () => _open(_Panel.caption)),
-        _Tool(Icons.graphic_eq, 'Efeitos sonoros', () => _open(_Panel.effects)),
-        _Tool(Icons.library_music_outlined, 'Música ou voz', _addSound),
-        _Tool(Icons.layers_outlined, 'Camada', _addLayer),
+        _Tool(Icons.subtitles_outlined, 'Legenda', () => _open(_Panel.caption), color: Palette.caption),
+        _Tool(Icons.graphic_eq, 'Efeitos sonoros', () => _open(_Panel.effects), color: Palette.effect),
+        _Tool(Icons.music_note, 'Música ou voz', _addSound, color: Palette.voice),
+        _Tool(Icons.layers_outlined, 'Camada', _addLayer, color: Palette.layer),
         _Tool(Icons.aspect_ratio, 'Formato', () => _open(_Panel.format)),
+        // Os menos usados ficam no fim, para quem arrasta para o lado.
+        _Tool(Icons.zoom_in, 'Zoom e giro', () => _open(_Panel.moves), color: Palette.blue),
+        _Tool(Icons.compare_arrows, 'Transição', () => _open(_Panel.joins), color: Palette.blue),
       ];
     }
     final media = _c.project.mediaOf(item);
@@ -431,18 +449,19 @@ class _NameDialogState extends State<_NameDialog> {
 }
 
 class _Tool extends StatelessWidget {
-  const _Tool(this.icon, this.label, this.onTap, {this.strong = false});
+  const _Tool(this.icon, this.label, this.onTap, {this.strong = false, this.color = Colors.white});
   final IconData icon;
   final String label;
   final VoidCallback onTap;
   final bool strong;
+  final Color color;
 
   @override
   Widget build(BuildContext context) => Semantics(button: true, label: label, excludeSemantics: true, onTap: onTap,
     child: InkWell(onTap: onTap, borderRadius: BorderRadius.circular(12),
       child: SizedBox(width: 74, height: 80, child: Column(children: [
         Container(width: 46, height: 38, decoration: BoxDecoration(color: strong ? Palette.red : Palette.surface,
-          borderRadius: BorderRadius.circular(12)), child: Icon(icon, size: 22, color: Colors.white)),
+          borderRadius: BorderRadius.circular(12)), child: Icon(icon, size: 22, color: color)),
         const SizedBox(height: 5),
         Text(label, textAlign: TextAlign.center, maxLines: 2, overflow: TextOverflow.ellipsis,
           textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.15),
@@ -454,9 +473,12 @@ class _Tool extends StatelessWidget {
 String _clock(Duration at) => '${at.inMinutes}:${(at.inSeconds % 60).toString().padLeft(2, '0')}';
 
 class _Transport extends StatelessWidget {
-  const _Transport({required this.controller, required this.onFullscreen});
+  const _Transport({required this.controller, required this.onFullscreen, this.onPoint});
   final StudioController controller;
   final VoidCallback onFullscreen;
+
+  /// Marca um ponto. Só com um vídeo tocado.
+  final VoidCallback? onPoint;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(listenable: controller.player, builder: (context, _) {
@@ -466,12 +488,16 @@ class _Transport extends StatelessWidget {
       Positioned(left: 16, child: ValueListenableBuilder(valueListenable: c.player.position, builder: (context, at, _) =>
         Text.rich(TextSpan(style: const TextStyle(fontSize: 12.5, fontFeatures: [FontFeature.tabularFigures()]), children: [
           TextSpan(text: _clock(at), style: const TextStyle(fontWeight: FontWeight.w700)),
-          TextSpan(text: '  /  ${_clock(c.project.duration)}', style: const TextStyle(color: Palette.muted)),
+          // O botão do ponto precisa do lugar.
+          if (onPoint == null)
+            TextSpan(text: '  /  ${_clock(c.project.duration)}', style: const TextStyle(color: Palette.muted)),
         ])))),
       IconButton(tooltip: c.player.playing ? 'Pausar' : 'Tocar', iconSize: 34, padding: EdgeInsets.zero,
         onPressed: free && c.project.duration > Duration.zero ? c.player.toggle : null,
         icon: Icon(c.player.playing ? Icons.pause_rounded : Icons.play_arrow_rounded, color: Palette.paper)),
       Positioned(right: 4, child: Row(children: [
+        if (onPoint != null) ValueListenableBuilder(valueListenable: c.player.position, builder: (context, _, __) =>
+          KeyframeButton(marked: c.pointHere != null, onTap: free ? onPoint : null)),
         IconButton(tooltip: 'Desfazer', onPressed: free && c.canUndo ? c.undo : null, icon: const Icon(Icons.undo, size: 21)),
         IconButton(tooltip: 'Refazer', onPressed: free && c.canRedo ? c.redo : null, icon: const Icon(Icons.redo, size: 21)),
         IconButton(tooltip: 'Tela cheia', onPressed: free ? onFullscreen : null, icon: const Icon(Icons.fullscreen, size: 23)),

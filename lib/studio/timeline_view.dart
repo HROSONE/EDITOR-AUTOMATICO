@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 
 import '../services/edit_timeline.dart';
 import 'keep_ranges.dart';
+import 'motion_panels.dart';
 import 'palette.dart';
 import 'sound_mix.dart';
 import 'studio_controller.dart';
@@ -512,6 +513,7 @@ class _TimelinePainter extends CustomPainter {
       _box(canvas, size, box, false);
     }
     if (top != null) _box(canvas, size, top, true);
+    if (carried == null) _swaps(canvas, size, layout);
     if (carried is MainClip) _queue(canvas, layout, carried);
     canvas.restore();
 
@@ -583,6 +585,7 @@ class _TimelinePainter extends CustomPainter {
         canvas.drawRect(rect, Paint()..color = Palette.surface);
         _pictures(canvas, size, box, rect, rect.height);
         _joints(canvas, box, rect);
+        if (!selected) _moves(canvas, size, box, rect);
       case _Row.layer:
         canvas.drawRect(rect, Paint()..color = Palette.layer);
         final images = c.thumbsOf(c.project.mediaOf(box.item!));
@@ -623,6 +626,7 @@ class _TimelinePainter extends CustomPainter {
       icon.dispose();
     }
     canvas.restore();
+    if (box.row == _Row.main && view._carried == null) _points(canvas, box, rect, selected);
     if (!selected) return;
     canvas.drawRRect(shape.deflate(1), Paint()..color = Colors.white..style = PaintingStyle.stroke..strokeWidth = 2.5);
     if (view._carried != null) return;
@@ -641,6 +645,70 @@ class _TimelinePainter extends CustomPainter {
   void _label(Canvas canvas, String text, double x, Rect rect, Color color) {
     final painter = _text(text.replaceAll('\n', ' '), color, 11);
     painter.paint(canvas, Offset(x, rect.center.dy - painter.height / 2));
+  }
+
+  TextPainter _icon(IconData icon, double size, Color color) => _icons[(icon, size, color)] ??= TextPainter(
+    textDirection: TextDirection.ltr, text: TextSpan(text: String.fromCharCode(icon.codePoint),
+      style: TextStyle(fontFamily: icon.fontFamily, fontSize: size, height: 1, color: color)))..layout();
+  static final _icons = <(IconData, double, Color), TextPainter>{};
+
+  /// Um quadradinho no começo de cada movimento.
+  void _moves(Canvas canvas, Size size, _Box box, Rect rect) {
+    final motion = c.motionOfClip(box.item!.id);
+    if (motion == null) return;
+    for (final item in motion.moves) {
+      final left = rect.left + item.from.inMicroseconds / 1e6 * view._scale;
+      final width = (item.to - item.from).inMicroseconds / 1e6 * view._scale;
+      if (width < 20 || left > size.width || left + 30 < 0) continue;
+      final badge = Rect.fromLTWH(left + 3, rect.top + 3, 19, 19);
+      canvas.drawRRect(RRect.fromRectAndRadius(badge, const Radius.circular(6)), Paint()..color = const Color(0xE60D1322));
+      final icon = _icon(item.move.kind.icon, 14, Colors.white);
+      icon.paint(canvas, badge.center - Offset(icon.width / 2, icon.height / 2));
+    }
+  }
+
+  void _diamond(Canvas canvas, Offset center, double side, Color fill, Color edge) {
+    canvas.save();
+    canvas.translate(center.dx, center.dy);
+    canvas.rotate(pi / 4);
+    final shape = RRect.fromRectAndRadius(Rect.fromCenter(center: Offset.zero, width: side, height: side), const Radius.circular(3));
+    canvas.drawRRect(shape, Paint()..color = fill);
+    canvas.drawRRect(shape, Paint()..color = edge..style = PaintingStyle.stroke..strokeWidth = 2);
+    canvas.restore();
+  }
+
+  /// Os pontos marcados à mão. O vermelho é o que está debaixo do risco branco.
+  void _points(Canvas canvas, _Box box, Rect rect, bool selected) {
+    final motion = c.motionOfClip(box.item!.id);
+    if (motion == null || motion.points.isEmpty) return;
+    double x(Duration at) => rect.left + at.inMicroseconds / 1e6 * view._scale;
+    if (!selected) {
+      for (final point in motion.points) {
+        _diamond(canvas, Offset(x(point.at), rect.bottom - 9), 7, Colors.white, Palette.navy);
+      }
+      return;
+    }
+    canvas.drawLine(Offset(x(motion.points.first.at), rect.center.dy), Offset(x(motion.points.last.at), rect.center.dy),
+      Paint()..color = Colors.white..strokeWidth = 2);
+    final here = c.pointHere?.index;
+    for (final point in motion.points) {
+      final on = point.index == here;
+      _diamond(canvas, Offset(x(point.at), rect.center.dy), 14, on ? Palette.red : Colors.white, on ? Colors.white : Palette.navy);
+    }
+  }
+
+  /// O sinal das transições, em cima de cada troca de vídeo.
+  void _swaps(Canvas canvas, Size size, _Layout layout) {
+    for (final box in layout.boxes) {
+      final item = box.item;
+      if (item is! MainClip || item.join == null || item.id == c.project.clips.last.id) continue;
+      final x = view._xOf(box.end, size.width) - 1;
+      if (x < -20 || x > size.width + 20) continue;
+      final center = Offset(x, box.top + box.height / 2);
+      _diamond(canvas, center, 19, Palette.paper, Palette.navy);
+      final icon = _icon(Icons.compare_arrows, 14, Palette.navy);
+      icon.paint(canvas, center - Offset(icon.width / 2, icon.height / 2));
+    }
   }
 
   /// Um risquinho em cada emenda de corte.

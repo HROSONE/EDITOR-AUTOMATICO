@@ -16,7 +16,9 @@ import '../services/speech_engine.dart';
 import '../services/transcription_models.dart';
 import 'effect_list.dart';
 import 'keep_ranges.dart';
+import 'auto_motion.dart';
 import 'media_tools.dart';
+import 'motion.dart';
 import 'studio_ears.dart';
 import 'studio_files.dart';
 import 'studio_player.dart';
@@ -327,8 +329,10 @@ class StudioController extends ChangeNotifier {
     final halves = splitKeep(item.keep, position - start);
     if (halves == null) return false;
     final second = item.withKeep(halves.$2).withId(_newId());
+    final first = item.withKeep(halves.$1);
     edit(_project.replacing(id, [
-      item.withKeep(halves.$1),
+      // A transição continua na ponta, que ficou com a segunda metade.
+      first is MainClip ? first.withJoin(null) : first,
       if (second is FloatingItem) second.withStart(start + keptDuration(halves.$1)) else second]));
     select(second.id);
     return true;
@@ -338,11 +342,138 @@ class StudioController extends ChangeNotifier {
     final item = _project.find(id);
     if (item == null) return;
     final copy = item.withId(_newId());
-    edit(_project.replacing(id, [item, if (copy is FloatingItem) copy.withStart(copy.end) else copy]));
+    edit(_project.replacing(id, [item is MainClip ? item.withJoin(null) : item, if (copy is FloatingItem) copy.withStart(copy.end) else copy]));
     select(copy.id);
   }
 
   void change(StudioItem item) => edit(_project.replacing(item.id, [item]));
+
+  // ---- Movimento da imagem
+
+  List<ClipMotion> _motions = const [];
+  StudioProject? _motionsOf;
+
+  /// O movimento de cada item da faixa principal.
+  List<ClipMotion> get motions {
+    if (!identical(_motionsOf, _project)) {
+      _motionsOf = _project;
+      _motions = motionOf(_project);
+    }
+    return _motions;
+  }
+
+  ClipMotion? motionOfClip(String id) => motions.where((motion) => motion.clip.id == id).firstOrNull;
+
+  /// O item da faixa principal em que a prévia está. No fim do vídeo é o último.
+  ClipMotion? get motionHere {
+    if (_project.clips.isEmpty) return null;
+    final id = _project.clipAt(position)?.clip.id ??
+        (position == _project.clipsEnd ? _project.clips.last.id : null);
+    return id == null ? null : motionOfClip(id);
+  }
+
+  /// Quanto a prévia já andou dentro deste item.
+  Duration placeIn(MainClip clip) {
+    final motion = motionOfClip(clip.id);
+    if (motion == null) return Duration.zero;
+    final at = position - _project.startOf(clip);
+    return at.isNegative ? Duration.zero : at > motion.duration ? motion.duration : at;
+  }
+
+  /// O ponto marcado em que a prévia está parada, no vídeo tocado.
+  ({int index, Duration at, Pose pose})? get pointHere {
+    final item = selected;
+    final motion = motionHere;
+    if (item is! MainClip || motion == null || motion.clip.id != item.id) return null;
+    return motion.pointNear(placeIn(item));
+  }
+
+  /// Marca um ponto nesta hora do vídeo tocado, ou tira o que já está aqui.
+  /// Devolve se marcou, ou nulo se a prévia não está em cima do vídeo.
+  bool? togglePoint() {
+    final item = selected;
+    final motion = motionHere;
+    if (item is! MainClip || motion == null || motion.clip.id != item.id) return null;
+    unawaited(player.pause());
+    if (motion.pointNear(placeIn(item)) case final point?) {
+      change(item.copyWith(points: [...item.points]..removeAt(point.index)));
+      return false;
+    }
+    final at = placeIn(item);
+    change(item.copyWith(points: [...item.points, Keyframe(sourceAt(item.keep, at), motion.markedAt(at))]));
+    return true;
+  }
+
+  /// Muda a imagem enquanto os dedos mexem nela. Fora de um ponto, marca outro.
+  void pose(Pose pose) {
+    final before = grab();
+    final item = before.find(_selected);
+    if (item is! MainClip) return;
+    final motion = motionOf(before).firstWhere((motion) => motion.clip.id == item.id);
+    final at = placeIn(item);
+    final near = motion.pointNear(at);
+    final points = [...item.points];
+    if (near != null) {
+      points[near.index] = Keyframe(points[near.index].at, pose);
+    } else {
+      points.add(Keyframe(sourceAt(item.keep, at), pose));
+    }
+    drag(before.replacing(item.id, [item.copyWith(points: points)]));
+  }
+
+  /// O movimento pronto em que a prévia está.
+  ({ClipMove move, Duration from, Duration to})? get moveHere {
+    final motion = motionHere;
+    if (motion == null) return null;
+    final at = placeIn(motion.clip);
+    return motion.moves.where((move) => at >= move.from && (at < move.to || at == motion.duration)).firstOrNull;
+  }
+
+  /// Troca o movimento desta hora, põe um novo ou, com nulo, tira.
+  void setMove(MoveKind? kind) {
+    final motion = motionHere;
+    if (motion == null) return;
+    final clip = motion.clip;
+    final here = moveHere;
+    if (here != null) {
+      return change(clip.copyWith(moves: [
+        for (final move in clip.moves)
+          if (!identical(move, here.move)) move else if (kind != null) move.copyWith(kind: kind),
+      ]));
+    }
+    if (kind == null) return;
+    final span = freeSpan(motion, placeIn(clip));
+    change(clip.copyWith(moves: [...clip.moves,
+      ClipMove(kind: kind, span: TimeRange(sourceAt(clip.keep, span.start), sourceBefore(clip.keep, span.end)))]));
+  }
+
+  bool get hasMoves => _project.clips.any((clip) => clip.moves.isNotEmpty);
+
+  /// Espalha os movimentos pelo vídeo inteiro, na hora da fala.
+  void moveAll() => edit(withAutoMoves(_project));
+  void clearMoves() => edit(_project.withClips([for (final clip in _project.clips) clip.copyWith(moves: const [])]));
+
+  /// A emenda mais perto da prévia: o índice do vídeo que vem antes dela.
+  int? get joinHere {
+    final placed = _project.placedClips;
+    int? best;
+    var gap = const Duration(days: 1);
+    for (var i = 0; i + 1 < placed.length; i++) {
+      final away = (placed[i + 1].start - position).abs();
+      if (away < gap) {
+        gap = away;
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  void setJoin(int index, JoinKind? kind) => edit(_project.withClips([
+    for (final (i, clip) in _project.clips.indexed) i == index ? clip.withJoin(kind) : clip]));
+
+  /// Uma transição diferente em cada emenda.
+  void joinAll() => edit(withAutoJoins(_project));
+  void clearJoins() => edit(_project.withClips([for (final clip in _project.clips) clip.withJoin(null)]));
 
   /// Leva um item da faixa principal para outro lugar da fila.
   void moveClip(String id, int to) {
