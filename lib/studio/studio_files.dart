@@ -61,7 +61,7 @@ class StudioFiles {
     final seconds = double.tryParse('${picture?['duration']}') ?? double.tryParse('${(info?['format'] as Map?)?['duration']}');
     if (seconds == null || seconds < 0.1) throw StateError('“$name” é curto demais ou veio com defeito.');
 
-    final size = picture == null ? (0, 0) : _uprightSize(picture);
+    final size = picture == null ? (0, 0) : await _uprightSize(path, id, picture);
     final file = '$id.$extension';
     await _move(path, '${folder.path}/midia/$file');
     final media = StudioMedia(
@@ -101,14 +101,22 @@ class StudioFiles {
   }
 
   /// O celular costuma gravar deitado e só anotar no arquivo que é para girar.
-  static (int, int) _uprightSize(Map<dynamic, dynamic> stream) {
-    final width = (stream['width'] as num?)?.toInt() ?? 0;
-    final height = (stream['height'] as num?)?.toInt() ?? 0;
-    var turned = 0.0;
-    for (final item in (stream['side_data_list'] as List?) ?? const []) {
-      if (item is Map && item['rotation'] is num) turned = (item['rotation'] as num).toDouble();
+  /// Nem todo aparelho conta essa anotação, então a medida vem de um quadro já
+  /// girado pelo FFmpeg, que é como o vídeo pronto vai sair.
+  Future<(int, int)> _uprightSize(String path, String id, Map<dynamic, dynamic> stream) async {
+    final frame = File('${folder.path}/midia/$id-medida.jpg');
+    try {
+      await tools.ffmpeg(['-i', path, '-map', '0:v:0', '-frames:v', '1', '-q:v', '10', frame.path]);
+      final streams = (await tools.probe(frame.path))?['streams'] as List?;
+      final seen = streams?.firstOrNull as Map?;
+      final width = (seen?['width'] as num?)?.toInt() ?? 0, height = (seen?['height'] as num?)?.toInt() ?? 0;
+      if (width > 0 && height > 0) return (width, height);
+    } on StateError {
+      // Fica a medida anotada no arquivo.
+    } finally {
+      if (await frame.exists()) await frame.delete();
     }
-    return (turned.abs() % 180 - 90).abs() < 1 ? (height, width) : (width, height);
+    return ((stream['width'] as num?)?.toInt() ?? 0, (stream['height'] as num?)?.toInt() ?? 0);
   }
 
   /// O arquivo escolhido chega como uma cópia temporária: basta mudar de pasta.
