@@ -1,7 +1,7 @@
 name: editor_automatico
 description: Editor automático de vídeos com processamento local.
 publish_to: "none"
-version: 0.15.0+18
+version: 0.15.0+19
 
 environment:
   sdk: ">=3.4.0 <4.0.0"
@@ -12,6 +12,8 @@ dependencies:
   crypto: ^3.0.6
   file_picker: ^8.1.7
   ffmpeg_kit_flutter_new_video: ^2.5.7
+  jni: ^1.3.0
+  jni_flutter: ^1.1.1
   path_provider: ^2.1.5
   share_plus: ^10.1.4
   shared_preferences: ^2.3.5

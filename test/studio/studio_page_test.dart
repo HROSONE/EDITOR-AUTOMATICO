@@ -79,8 +79,11 @@ class _Ears implements StudioEars {
 
 class _Picker extends StudioPicker {
   List<PickedFile> next = const [];
+  List<PickedFile> inFiles = const [];
   @override
   Future<List<PickedFile>> pictures() async => next;
+  @override
+  Future<List<PickedFile>> pictureFiles() async => inFiles;
   @override
   Future<PickedFile?> sound() async => next.firstOrNull;
 }
@@ -288,8 +291,12 @@ void main() {
     // Uma imagem por cima, arrastada na prévia.
     c().player.seek(ms(4500));
     c().select(null);
-    picker.next = [overlay];
+    // A galeria fecha sem escolha, e o aviso leva aos arquivos.
+    picker.next = const [];
+    picker.inFiles = [overlay];
     await tester.tap(find.text('Camada'));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.text('Abrir arquivos'));
     await until(() => c().project.layers.length == 1 && c().job == null);
     expect(c().project.layers.single.start, ms(4500));
     await settle(4);

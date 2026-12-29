@@ -1,0 +1,256 @@
+// A galeria do Android chamada daqui mesmo, sem mudar a parte nativa do app:
+// assim ela chega também a quem só baixa a atualização pequena.
+//
+// As peças internas do pacote jni são as que o código gerado por ele usa para
+// responder ao Android. A versão dele está presa no pubspec.lock.
+// ignore_for_file: invalid_use_of_internal_member
+import 'dart:async';
+import 'dart:ffi';
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:ui' show PlatformDispatcher;
+
+import 'package:jni/_internal.dart' show MethodInvocation, ProtectedJReference, ProtectedJniExtensions, JObjectPtr;
+import 'package:jni/jni.dart';
+import 'package:jni_flutter/jni_flutter.dart';
+import 'package:path_provider/path_provider.dart';
+
+/// Este celular não tem a tela de fotos e vídeos do Android, ou ela falhou.
+class NoGallery implements Exception {
+  const NoGallery(this.reason);
+  final Object reason;
+  @override
+  String toString() => 'NoGallery: $reason';
+}
+
+typedef GalleryItem = ({String path, String name});
+
+/// Abre a tela de fotos e vídeos do Android e traz cópias do que foi escolhido.
+class PhoneGallery {
+  const PhoneGallery();
+
+  static const _request = 0x4741;
+  static Completer<List<String>>? _waiting;
+  static bool _listening = false;
+
+  /// Vazio quando a pessoa desiste. [NoGallery] quando é melhor usar os arquivos.
+  Future<List<GalleryItem>> pick() async {
+    if (!Platform.isAndroid) throw const NoGallery('não é Android');
+    final cache = await getApplicationCacheDirectory();
+    // Se o app fechou no meio da escolha anterior, esta vez vai pelos arquivos.
+    final mark = File('${cache.path}/galeria-aberta');
+    if (mark.existsSync()) {
+      mark.deleteSync();
+      throw const NoGallery('não voltou da última vez');
+    }
+    final List<String> chosen;
+    try {
+      mark.writeAsStringSync('');
+      _waiting?.complete(const []);
+      final waiting = _waiting = Completer<List<String>>();
+      _listen();
+      _open();
+      chosen = await waiting.future;
+    } on Object catch (error) {
+      _waiting = null;
+      throw NoGallery(error);
+    } finally {
+      if (mark.existsSync()) mark.deleteSync();
+    }
+    if (chosen.isEmpty) return const [];
+    final folder = Directory('${cache.path}/file_picker/galeria-${DateTime.now().microsecondsSinceEpoch}');
+    try {
+      return await _bring(chosen, folder.path);
+    } on Object catch (error) {
+      if (folder.existsSync()) folder.deleteSync(recursive: true);
+      throw NoGallery(error);
+    }
+  }
+
+  static void _open() {
+    final activity = androidActivity(PlatformDispatcher.instance.engineId!);
+    if (activity == null) throw const NoGallery('sem tela');
+    final intents = JClass.forName('android/content/Intent');
+    final intent = intents.constructorId('(Ljava/lang/String;)V')
+      .call<JObject>(intents, ['android.provider.action.PICK_IMAGES'.toJString()]);
+    intents.instanceMethodId('putExtra', '(Ljava/lang/String;I)Landroid/content/Intent;')
+      .call(intent, JObject.type, ['android.provider.extra.PICK_IMAGES_MAX'.toJString(), JValueInt(_most())]);
+    // Onde o Android sabe fazer isto, os itens chegam na ordem dos toques.
+    intents.instanceMethodId('putExtra', '(Ljava/lang/String;Z)Landroid/content/Intent;')
+      .call(intent, JObject.type, ['android.provider.extra.PICK_IMAGES_IN_ORDER'.toJString(), true]);
+    JClass.forName('android/app/Activity')
+      .instanceMethodId('startActivityForResult', '(Landroid/content/Intent;I)V')
+      .call(activity, jvoid.type, [intent, JValueInt(_request)]);
+  }
+
+  /// Pedir mais do que o celular aceita fecha a tela na hora.
+  static int _most() {
+    try {
+      final store = JClass.forName('android/provider/MediaStore');
+      final most = store.staticMethodId('getPickImagesMaxLimit', '()I').call(store, jint.type, const []);
+      return most > 1 ? most : 50;
+    } on Object {
+      return 50;
+    }
+  }
+
+  /// O Android entrega a resposta à tela do app; este ouvinte a recebe junto
+  /// com os dos outros plugins.
+  static void _listen() {
+    if (_listening) return;
+    final engines = JClass.forName('io/flutter/embedding/engine/FlutterEngine');
+    final engine = engines.staticMethodId('engineForId', '(J)Lio/flutter/embedding/engine/FlutterEngine;')
+      .callNullable(engines, JObject.type, [PlatformDispatcher.instance.engineId!]);
+    if (engine == null) throw const NoGallery('sem motor');
+    final plugins = engines.instanceMethodId('getPlugins', '()Lio/flutter/embedding/engine/plugins/PluginRegistry;')
+      .call(engine, JObject.type, const []);
+
+    final port = RawReceivePort((Object? message) {
+      if (message == null) return;
+      final call = MethodInvocation.fromMessage(message as List<dynamic>);
+      ProtectedJniExtensions.returnResult(call.result, _answer(call));
+    });
+    final maker = JImplementer();
+    for (final type in [
+      r'io.flutter.embedding.engine.plugins.FlutterPlugin',
+      r'io.flutter.embedding.engine.plugins.activity.ActivityAware',
+      r'io.flutter.plugin.common.PluginRegistry$ActivityResultListener',
+    ]) {
+      maker.add(type, port, _entry, const []);
+    }
+    final listener = _listener = maker.implement<JObject>();
+    JClass.forName('io/flutter/embedding/engine/plugins/PluginRegistry')
+      .instanceMethodId('add', '(Lio/flutter/embedding/engine/plugins/FlutterPlugin;)V')
+      .call(plugins, jvoid.type, [listener]);
+    if (!_attached) throw const NoGallery('a tela não respondeu');
+    _listening = true;
+  }
+
+  static JObject? _listener;
+  static bool _attached = false;
+
+  static final Pointer<NativeFunction<JObjectPtr Function(Int64, JObjectPtr, JObjectPtr)>> _entry =
+    Pointer.fromFunction(_enter);
+  static JObjectPtr _enter(int port, JObjectPtr method, JObjectPtr args) =>
+    _answer(MethodInvocation.fromAddresses(0, method.address, args.address));
+
+  static JObjectPtr _answer(MethodInvocation call) {
+    try {
+      final method = call.methodDescriptor.toDartString(releaseOriginal: true);
+      final args = call.args;
+      if (method.startsWith('onAttachedToActivity(') || method.startsWith('onReattachedToActivity')) {
+        JClass.forName('io/flutter/embedding/engine/plugins/activity/ActivityPluginBinding')
+          .instanceMethodId('addActivityResultListener',
+            r'(Lio/flutter/plugin/common/PluginRegistry$ActivityResultListener;)V')
+          .call(args![0]!, jvoid.type, [_listener]);
+        _attached = true;
+      } else if (method.startsWith('onActivityResult(')) {
+        final mine = (args![0]! as JInteger).intValue() == _request;
+        if (mine) {
+          final waiting = _waiting;
+          _waiting = null;
+          try {
+            final chosen = _uris((args[1]! as JInteger).intValue(), args[2]);
+            waiting?.complete(chosen);
+          } on Object catch (error) {
+            waiting?.completeError(error);
+          }
+        }
+        return mine.toJBoolean().reference.toPointer();
+      }
+    } on Object catch (error) {
+      return ProtectedJniExtensions.newDartException(error);
+    }
+    return nullptr;
+  }
+
+  static List<String> _uris(int code, JObject? intent) {
+    if (code != -1 || intent == null) return const [];
+    final intents = JClass.forName('android/content/Intent');
+    final many = intents.instanceMethodId('getClipData', '()Landroid/content/ClipData;')
+      .callNullable(intent, JObject.type, const []);
+    if (many == null) {
+      final one = intents.instanceMethodId('getData', '()Landroid/net/Uri;').callNullable(intent, JObject.type, const []);
+      return [if (one != null) one.toString()];
+    }
+    final clips = JClass.forName('android/content/ClipData');
+    final items = JClass.forName(r'android/content/ClipData$Item');
+    final count = clips.instanceMethodId('getItemCount', '()I').call(many, jint.type, const []);
+    return [
+      for (var index = 0; index < count; index++)
+        items.instanceMethodId('getUri', '()Landroid/net/Uri;').call(
+          clips.instanceMethodId('getItemAt', r'(I)Landroid/content/ClipData$Item;')
+            .call(many, JObject.type, [JValueInt(index)]), JObject.type, const []).toString(),
+    ];
+  }
+
+  /// Copia cada item inteiro, sem espremer, fora da linha da tela para ela não travar.
+  static Future<List<GalleryItem>> _bring(List<String> chosen, String folder) => Isolate.run(() {
+    final contexts = JClass.forName('android/content/Context');
+    final resolver = contexts.instanceMethodId('getContentResolver', '()Landroid/content/ContentResolver;')
+      .call(androidApplicationContext, JObject.type, const []);
+    final uris = JClass.forName('android/net/Uri');
+    return [
+      for (final (index, text) in chosen.indexed)
+        _copy(resolver, uris.staticMethodId('parse', '(Ljava/lang/String;)Landroid/net/Uri;')
+          .call(uris, JObject.type, [text.toJString()]), Directory('$folder/$index')..createSync(recursive: true), index),
+    ];
+  });
+
+  static GalleryItem _copy(JObject resolver, JObject uri, Directory folder, int index) {
+    final resolvers = JClass.forName('android/content/ContentResolver');
+    final name = galleryName(
+      _displayName(resolvers, resolver, uri),
+      resolvers.instanceMethodId('getType', '(Landroid/net/Uri;)Ljava/lang/String;')
+        .callNullable(resolver, JString.type, [uri])?.toDartString(),
+      index);
+    final path = '${folder.path}/$name';
+    final input = resolvers.instanceMethodId('openInputStream', '(Landroid/net/Uri;)Ljava/io/InputStream;')
+      .call(resolver, JObject.type, [uri]);
+    final outputs = JClass.forName('java/io/FileOutputStream');
+    final output = outputs.constructorId('(Ljava/lang/String;)V').call<JObject>(outputs, [path.toJString()]);
+    try {
+      final files = JClass.forName('android/os/FileUtils');
+      files.staticMethodId('copy', '(Ljava/io/InputStream;Ljava/io/OutputStream;)J')
+        .call(files, jlong.type, [input, output]);
+    } finally {
+      outputs.instanceMethodId('close', '()V').call(output, jvoid.type, const []);
+      JClass.forName('java/io/InputStream').instanceMethodId('close', '()V').call(input, jvoid.type, const []);
+    }
+    return (path: path, name: name);
+  }
+
+  static String? _displayName(JClass resolvers, JObject resolver, JObject uri) {
+    try {
+      final columns = JArray.of(JString.type, ['_display_name'.toJString()]);
+      final cursor = resolvers.instanceMethodId('query', '(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;'
+        '[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;')
+        .callNullable(resolver, JObject.type, [uri, columns, null, null, null]);
+      if (cursor == null) return null;
+      final cursors = JClass.forName('android/database/Cursor');
+      try {
+        if (!cursors.instanceMethodId('moveToFirst', '()Z').call(cursor, jboolean.type, const [])) return null;
+        return cursors.instanceMethodId('getString', '(I)Ljava/lang/String;')
+          .callNullable(cursor, JString.type, [JValueInt(0)])?.toDartString();
+      } finally {
+        cursors.instanceMethodId('close', '()V').call(cursor, jvoid.type, const []);
+      }
+    } on Object {
+      return null;
+    }
+  }
+}
+
+/// O nome do arquivo da cópia. O final vem do tipo quando a galeria não diz.
+String galleryName(String? shown, String? type, int index) {
+  var name = (shown ?? '').split('/').last.replaceAll(RegExp(r'[\x00-\x1f]'), '').trim();
+  if (name.startsWith('.')) name = name.replaceFirst(RegExp(r'^\.+'), '');
+  if (RegExp(r'\.[A-Za-z0-9]{2,5}$').hasMatch(name)) return name;
+  const endings = {
+    'video/mp4': 'mp4', 'video/quicktime': 'mov', 'video/x-matroska': 'mkv', 'video/webm': 'webm', 'video/3gpp': '3gp',
+    'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic', 'image/heif': 'heif', 'image/gif': 'gif',
+  };
+  final video = type?.startsWith('video/') ?? false;
+  final ending = endings[type] ?? (video ? 'mp4' : 'jpg');
+  return '${name.isEmpty ? '${video ? 'video' : 'foto'}-${index + 1}' : name}.$ending';
+}

@@ -98,14 +98,18 @@ class _EditorHomePageState extends State<EditorHomePage> {
     if (mounted) setState(() => _projects = updated);
   }
 
-  Future<void> _createVideo() async {
+  Future<void> _createVideo({bool fromFiles = false}) async {
     if (_busy != _Busy.none) return;
     setState(() { _busy = _Busy.video; _error = null; });
     try {
-      final picked = await widget.picker.pictures();
+      final picked = await (fromFiles ? widget.picker.pictureFiles() : widget.picker.pictures());
       if (!mounted) return;
       if (picked.isEmpty) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(duration: Duration(seconds: 8), content: Text(picturesHint)));
+        if (!fromFiles) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(duration: const Duration(seconds: 8), persist: false,
+            content: const Text(picturesHint),
+            action: SnackBarAction(label: filesButton, onPressed: () => _createVideo(fromFiles: true))));
+        }
         return;
       }
       final now = DateTime.now();
