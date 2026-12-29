@@ -94,7 +94,8 @@ class _SettingsPageState extends State<SettingsPage> {
               Container(width: 40, height: 40, decoration: BoxDecoration(color: Palette.blue, borderRadius: BorderRadius.circular(12)),
                 child: const Icon(Icons.visibility, color: Palette.navy, size: 22)),
               const SizedBox(width: 12),
-              const Expanded(child: Text('Chave do Gemini', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700))),
+              Expanded(child: Semantics(container: true, header: true,
+                child: const Text('Chave do Gemini', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)))),
             ]),
             const SizedBox(height: 14),
             const Text('Com ela, o app enxerga o seu vídeo para saber onde dar o zoom, e acha as frases repetidas '
@@ -127,8 +128,10 @@ class _SettingsPageState extends State<SettingsPage> {
               TextButton.icon(onPressed: _how, icon: const Icon(Icons.help_outline, size: 20),
                 label: const Text('Como pegar a minha chave')),
             ],
-            if (_problem case final problem?) Padding(padding: const EdgeInsets.only(top: 8),
-              child: Text(problem, style: TextStyle(color: Theme.of(context).colorScheme.error))),
+            // Separado do resto para quem usa o leitor de tela ouvir o aviso.
+            if (_problem case final problem?) Semantics(container: true, liveRegion: true, child: Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(problem, style: TextStyle(color: Theme.of(context).colorScheme.error)))),
           ]),
           const SizedBox(height: 14),
           const _Card(children: [
