@@ -1,0 +1,211 @@
+import 'dart:io';
+import 'dart:math';
+import 'dart:ui';
+
+import '../services/caption_files.dart';
+import '../services/caption_look.dart';
+import '../services/edit_timeline.dart';
+import '../widgets/caption_painter.dart';
+import 'keep_ranges.dart';
+import 'studio_files.dart';
+import 'studio_project.dart';
+
+/// Quadros seguidos de um arquivo.
+typedef FrameRun = ({int from, int count});
+
+/// Um pedaço do vídeo pronto que sai de uma vez só do FFmpeg.
+class RenderPart {
+  const RenderPart({required this.from, required this.to, this.clip, this.start = Duration.zero});
+
+  /// Os quadros do vídeo pronto, com [to] de fora.
+  final int from;
+  final int to;
+
+  /// Nulo quando não há imagem: fica preto.
+  final MainClip? clip;
+  final Duration start;
+}
+
+/// Monta o vídeo pronto. Cada item da faixa principal vira um arquivo com a conta
+/// certa de quadros, e no fim eles são só emendados, com o som inteiro por cima.
+/// Assim um projeto grande não estoura a memória e a imagem nunca foge do som.
+class StudioRender {
+  StudioRender(this.project, this.files)
+    : rate = project.frameRate, canvas = project.canvas;
+
+  final StudioProject project;
+  final StudioFiles files;
+  final FrameRate rate;
+  final Size canvas;
+
+  /// Cortes demais num pedido só deixam o FFmpeg lento.
+  static const _mostRuns = 40;
+
+  int frameAt(Duration time) => (time.inMicroseconds * rate.value / Duration.microsecondsPerSecond).round();
+  int get totalFrames => max(1, frameAt(project.duration));
+
+  /// De onde saem os quadros [from] até [to] do vídeo pronto, para um item que
+  /// começa em [start].
+  List<FrameRun> runs(List<TimeRange> keep, Duration start, int from, int to) {
+    final result = <FrameRun>[];
+    var at = start;
+    var used = 0;
+    for (final range in keep) {
+      final first = frameAt(at);
+      at += range.duration;
+      final last = frameAt(at);
+      final begin = max(first, from);
+      final count = min(last, to) - begin;
+      if (count <= 0) continue;
+      // Nunca volta para um quadro que já saiu.
+      final source = max(frameAt(range.start) + begin - first, used);
+      used = source + count;
+      final previous = result.lastOrNull;
+      if (previous != null && previous.from + previous.count == source) {
+        result.last = (from: previous.from, count: previous.count + count);
+      } else {
+        result.add((from: source, count: count));
+      }
+    }
+    return result;
+  }
+
+  List<RenderPart> get parts {
+    final result = <RenderPart>[];
+    for (final placed in project.placedClips) {
+      final from = frameAt(placed.start);
+      final to = frameAt(placed.start + placed.clip.duration);
+      if (to <= from) continue;
+      final all = runs(placed.clip.keep, placed.start, from, to);
+      var at = from;
+      for (var i = 0; i < all.length; i += _mostRuns) {
+        final group = all.skip(i).take(_mostRuns).fold(0, (total, run) => total + run.count);
+        final end = i + _mostRuns >= all.length ? to : at + group;
+        result.add(RenderPart(from: at, to: end, clip: placed.clip, start: placed.start));
+        at = end;
+      }
+    }
+    final covered = result.isEmpty ? 0 : result.last.to;
+    if (covered < totalFrames) result.add(RenderPart(from: covered, to: totalFrames));
+    return result;
+  }
+
+  /// O pedido ao FFmpeg para um pedaço.
+  List<String> argumentsFor(RenderPart part, String output, {String? captions, String? fonts}) {
+    final width = canvas.width.toInt(), height = canvas.height.toInt();
+    final fps = rate.expression;
+    final inputs = <String>[];
+    final graph = <String>[];
+    var count = 0;
+
+    /// Liga um arquivo e devolve o começo do filtro dele, já com os quadros certos.
+    String open(StudioItem item, Duration start, int from, int to, int shift) {
+      final media = project.mediaOf(item);
+      final index = count++;
+      if (media.kind == MediaKind.photo) {
+        inputs.addAll(['-framerate', fps, '-i', files.pathOf(media)]);
+        return '[$index:v:0]setpts=(N+$shift)/($fps*TB)';
+      }
+      final picked = runs(item.keep, start, from, to);
+      // Procura um quadro antes, para o primeiro nunca ficar de fora por um triz.
+      final base = picked.isEmpty ? 0 : max(0, picked.first.from - 1);
+      if (base > 0) inputs.addAll(['-ss', ((base - 0.25) / rate.value).toStringAsFixed(6)]);
+      inputs.addAll(['-i', files.pathOf(media)]);
+      final chosen = [
+        for (final run in picked) 'between(n\\,${run.from - base}\\,${run.from - base + run.count - 1})',
+      ].join('+');
+      return "[$index:v:0]fps=$fps:start_time=0,select='${chosen.isEmpty ? 1 : chosen}',"
+          'setpts=(N+$shift)/($fps*TB)';
+    }
+
+    if (part.clip case final clip?) {
+      final photo = project.mediaOf(clip).kind == MediaKind.photo;
+      final shape = clip.fill
+          ? 'force_original_aspect_ratio=increase,crop=$width:$height'
+          : 'force_original_aspect_ratio=decrease:force_divisible_by=2,pad=$width:$height:(ow-iw)/2:(oh-ih)/2:black';
+      graph.add('${open(clip, part.start, part.from, part.to, 0)},'
+          'scale=$width:$height:flags=bicubic${photo ? ':out_color_matrix=bt709' : ''}:$shape,setsar=1,'
+          'format=yuv420p,tpad=stop=-1:stop_mode=clone[base]');
+    } else {
+      inputs.addAll(['-f', 'lavfi', '-i', 'color=black:s=${width}x$height:r=$fps']);
+      count++;
+      graph.add('[0:v:0]setsar=1,format=yuv420p[base]');
+    }
+
+    var under = 'base';
+    for (final (number, layer) in project.layers.indexed) {
+      final from = max(frameAt(layer.start), part.from), to = min(frameAt(layer.end), part.to);
+      if (to <= from) continue;
+      final media = project.mediaOf(layer);
+      final rect = layer.rectOn(canvas, media.aspect);
+      final w = max(2, (rect.width / 2).round() * 2), h = max(2, (rect.height / 2).round() * 2);
+      final shift = from - part.from;
+      graph.add('${open(layer, layer.start, from, to, shift)},'
+          'scale=$w:$h:flags=bicubic${media.kind == MediaKind.photo ? ':out_color_matrix=bt709' : ''},setsar=1,'
+          'format=yuva420p[layer$number]');
+      graph.add('[$under][layer$number]overlay=x=${rect.left.round()}:y=${rect.top.round()}:'
+          "eof_action=repeat:enable='between(n\\,$shift\\,${to - part.from - 1})'[over$number]");
+      under = 'over$number';
+    }
+    // A legenda conta o tempo do vídeo inteiro, não o deste pedaço.
+    graph.add(captions == null ? '[$under]null[out]'
+        : '[$under]setpts=(N+${part.from})/($fps*TB),'
+          "subtitles=filename='${escapeFilterPath(captions)}':fontsdir='${escapeFilterPath(fonts!)}',"
+          'setpts=N/($fps*TB)[out]');
+    return [
+      ...inputs, '-filter_complex', graph.join(';'), '-map', '[out]', '-an', '-frames:v', '${part.to - part.from}',
+      '-r', fps, '-c:v', 'mpeg4', '-q:v', '3', '-pix_fmt', 'yuv420p', output,
+    ];
+  }
+
+  List<CaptionBlock> get captionBlocks => !project.captions ? const [] : layoutCaptions(
+    cues: [for (final placed in project.placedCues) placed.cue], look: project.look, video: canvas,
+    measure: measureCaption);
+
+  /// Faz o vídeo em [output]. [onProgress] vai de 0 a 1.
+  Future<File> render(File output, {required void Function(double progress) onProgress,
+    Future<Directory> Function()? fonts}) async {
+    if (project.duration < shortestPiece) throw StateError('Coloque um vídeo, uma foto ou um áudio primeiro.');
+    final work = Directory('${files.folder.path}/montagem');
+    if (await work.exists()) await work.delete(recursive: true);
+    await work.create(recursive: true);
+    try {
+      String? captions, fontFolder;
+      final blocks = captionBlocks;
+      if (blocks.isNotEmpty) {
+        captions = '${work.path}/legendas.ass';
+        await File(captions).writeAsString(writeAss(blocks, project.look, canvas));
+        fontFolder = (await (fonts ?? () => installCaptionFont(project.look.font))()).path;
+      }
+      final sound = '${work.path}/som.wav';
+      await files.mix(project, sound);
+
+      final list = StringBuffer();
+      for (final (index, part) in parts.indexed) {
+        final path = '${work.path}/parte_$index.mp4';
+        await files.tools.ffmpeg(argumentsFor(part, path, captions: captions, fonts: fontFolder),
+          onFrames: (frames) => onProgress((0.97 * (part.from + min(frames, part.to - part.from)) / totalFrames).clamp(0, 0.97)));
+        list.writeln("file '$path'");
+        onProgress(0.97 * part.to / totalFrames);
+      }
+      final listFile = File('${work.path}/partes.txt');
+      await listFile.writeAsString('$list');
+      final joined = File('${work.path}/pronto.mp4');
+      await files.tools.ffmpeg(['-f', 'concat', '-safe', '0', '-i', listFile.path, '-i', sound,
+        '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k',
+        '-movflags', '+faststart', joined.path]);
+
+      final info = await files.tools.probe(joined.path);
+      final seconds = double.tryParse('${(info?['format'] as Map?)?['duration']}');
+      if (seconds == null || (seconds - totalFrames / rate.value).abs() > 0.5) {
+        throw StateError('O vídeo saiu com o tamanho errado.');
+      }
+      await output.parent.create(recursive: true);
+      await joined.rename(output.path);
+      onProgress(1);
+      return output;
+    } finally {
+      if (await work.exists()) await work.delete(recursive: true);
+    }
+  }
+}

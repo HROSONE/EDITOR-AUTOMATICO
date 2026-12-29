@@ -1,0 +1,637 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../services/caption_fonts.dart';
+import '../services/caption_look.dart';
+import '../services/caption_words.dart';
+import '../services/device_bridge.dart';
+import '../services/edit_timeline.dart';
+import '../services/narration_service.dart';
+import '../services/speech_engine.dart';
+import '../services/transcription_models.dart';
+import 'keep_ranges.dart';
+import 'media_tools.dart';
+import 'studio_ears.dart';
+import 'studio_files.dart';
+import 'studio_player.dart';
+import 'studio_project.dart';
+import 'studio_render.dart';
+
+/// Um trabalho demorado, com o andamento.
+typedef StudioJob = ({String title, String stage, double? progress});
+
+/// As edições do projeto aberto: guarda, desfaz e refaz.
+class StudioController extends ChangeNotifier {
+  StudioController(this.files, TickerProvider ticker, {StudioEars? ears})
+    : player = StudioPlayer(files, ticker), ears = ears ?? PhoneEars(files);
+
+  final StudioFiles files;
+  final StudioPlayer player;
+  final StudioEars ears;
+
+  static const _photoTime = Duration(seconds: 3);
+  static const longestPhoto = Duration(minutes: 5);
+  static const _mostUndos = 60;
+
+  StudioProject _project = const StudioProject();
+  StudioProject get project => _project;
+  final _undo = <StudioProject>[];
+  final _redo = <StudioProject>[];
+  StudioProject? _grabbed;
+  String? _selected;
+  StudioJob? _job;
+  bool _canceled = false;
+  bool _gone = false;
+  Timer? _saveTimer;
+  int _ids = 0;
+  final _waves = <String, Uint8List>{};
+  final _thumbs = <String, List<ui.Image>>{};
+  final _asked = <String>{};
+  final _listening = <String, Future<Narration>>{};
+
+  CutPace pace = CutPace.normal;
+  TranscriptionModel model = TranscriptionModel.grande;
+
+  StudioJob? get job => _job;
+  bool get canUndo => _undo.isNotEmpty;
+  bool get canRedo => _redo.isNotEmpty;
+  StudioItem? get selected => _project.find(_selected);
+  Duration get position => player.position.value;
+
+  String _newId() => '${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}${_ids++}';
+
+  void _tell() {
+    if (!_gone) notifyListeners();
+  }
+
+  Future<void> load() async {
+    final prefs = await SharedPreferences.getInstance();
+    pace = CutPace.fromName(prefs.getString('cut_pace'));
+    final savedModel = prefs.getString('transcription_model');
+    model = TranscriptionModel.fromName(savedModel) ?? await SpeechEngine.recommendedModel();
+    final saved = await files.load();
+    if (saved != null) {
+      _project = saved;
+      await _forgetUnused();
+    } else {
+      _project = StudioProject(look: CaptionLook(
+        font: CaptionFont.fromName(prefs.getString('caption_font')),
+        style: CaptionStyle.fromName(prefs.getString('caption_style')),
+        place: CaptionPlace.fromText(prefs.getString('caption_place'))));
+    }
+    if (_gone) return;
+    player.show(_project);
+    _tell();
+  }
+
+  /// O que foi apagado do vídeo só sai do celular na próxima vez que o projeto
+  /// abre, quando não dá mais para desfazer.
+  Future<void> _forgetUnused() async {
+    final used = _project.usedMedia;
+    final unused = [for (final item in _project.media.values) if (!used.contains(item.id)) item];
+    if (unused.isEmpty) return;
+    _project = _project.copyWith(
+      media: {for (final item in _project.media.values) if (used.contains(item.id)) item.id: item},
+      heard: {for (final entry in _project.heard.entries) if (used.contains(entry.key)) entry.key: entry.value});
+    await files.save(_project);
+    for (final item in unused) {
+      for (final entity in <FileSystemEntity>[File(files.pathOf(item)), File(files.wavOf(item)),
+        files.thumbsOf(item), files.speechFolder(item), File('${files.folder.path}/ondas/${item.id}')]) {
+        try {
+          await entity.delete(recursive: true);
+        } on FileSystemException {
+          // Já não estava lá.
+        }
+      }
+    }
+  }
+
+  void _save() {
+    _saveTimer?.cancel();
+    _saveTimer = Timer(const Duration(milliseconds: 400), () => unawaited(_saveNow()));
+  }
+
+  Future<void> _saveNow() async {
+    _saveTimer?.cancel();
+    _saveTimer = null;
+    try {
+      await files.save(_project);
+    } on FileSystemException {
+      // Sem espaço agora; a próxima edição tenta de novo.
+    }
+  }
+
+  void _put(StudioProject next) {
+    _project = next;
+    if (_project.find(_selected) == null) _selected = null;
+    player.show(next);
+    _save();
+    _tell();
+  }
+
+  /// Faz uma edição que dá para desfazer.
+  void edit(StudioProject next) {
+    if (identical(next, _project)) return;
+    _undo.add(_grabbed ?? _project);
+    if (_undo.length > _mostUndos) _undo.removeAt(0);
+    _redo.clear();
+    _grabbed = null;
+    _put(next);
+  }
+
+  /// O projeto de antes de o dedo começar a arrastar.
+  StudioProject grab() {
+    if (player.playing) unawaited(player.pause());
+    return _grabbed ??= _project;
+  }
+
+  /// Mostra uma edição enquanto o dedo ainda arrasta.
+  void drag(StudioProject next) {
+    _grabbed ??= _project;
+    _put(next);
+  }
+
+  void drop() {
+    final before = _grabbed;
+    _grabbed = null;
+    if (before == null || identical(before, _project)) return;
+    final now = _project;
+    _project = before;
+    edit(now);
+  }
+
+  void undo() => _travel(_undo, _redo);
+  void redo() => _travel(_redo, _undo);
+
+  void _travel(List<StudioProject> from, List<StudioProject> to) {
+    if (from.isEmpty || _job != null) return;
+    unawaited(player.pause());
+    final next = from.removeLast();
+    to.add(_project);
+    // O que já foi ouvido demora a ouvir de novo, então desfazer não joga fora.
+    _put(next.copyWith(
+      media: {..._project.media, ...next.media},
+      heard: {
+        ..._project.heard,
+        for (final entry in next.heard.entries)
+          if (_project.heard[entry.key]?.retakes == null || entry.value.retakes != null) entry.key: entry.value,
+      }));
+  }
+
+  void select(String? id) {
+    if (_selected == id) return;
+    _selected = id;
+    _tell();
+    final item = selected;
+    if (item is SoundItem && item.voice) unawaited(_peek(item));
+  }
+
+  /// Já procura as pausas da narração tocada, para mostrar em vermelho o que sai.
+  Future<void> _peek(SoundItem item) async {
+    if (_job != null || _project.heard[item.media] != null) return;
+    try {
+      await _speechOf(_project.mediaOf(item), (_) {}, (_) {});
+    } on Object {
+      // Sem internet na primeira vez, por exemplo. O botão tenta de novo e avisa.
+    }
+  }
+
+  // ---- Trazer arquivos
+
+  /// Traz vídeos e fotos para a faixa principal, na ordem em que foram escolhidos.
+  /// Devolve o aviso do que não deu certo.
+  Future<String?> addClips(List<({String path, String name})> picked) => _bring(picked, (media) {
+    final clip = MainClip(id: _newId(), media: media.id, keep: [
+      TimeRange(Duration.zero, media.kind == MediaKind.photo ? _photoTime : media.duration)]);
+    final clips = [..._project.clips];
+    final after = clips.indexWhere((item) => item.id == _after);
+    clips.insert(after < 0 ? clips.length : after + 1, clip);
+    _after = clip.id;
+    return _project.copyWith(media: {..._project.media, media.id: media}).withClips(clips);
+  });
+  String? _after;
+
+  Future<String?> addLayers(List<({String path, String name})> picked) => _bring(picked, (media) {
+    final length = media.kind == MediaKind.photo ? _photoTime : media.duration;
+    final layer = LayerItem(id: _newId(), media: media.id, start: _placeFor(length),
+      keep: [TimeRange(Duration.zero, length)], size: media.aspect < 1 ? 0.42 : 0.6);
+    _selected = layer.id;
+    return _project.copyWith(media: {..._project.media, media.id: media}, layers: [..._project.layers, layer]);
+  });
+
+  Duration _placeFor(Duration length) => position >= _project.duration ? Duration.zero : position;
+
+  Future<String?> addSound(({String path, String name}) picked, {required bool voice}) =>
+    _bring([picked], soundOnly: true, (media) {
+      final start = _placeFor(media.duration);
+      final total = _project.duration;
+      var keep = [TimeRange(Duration.zero, media.duration)];
+      // Música mais longa que o vídeo termina junto com ele.
+      if (!voice && total > Duration.zero && start + media.duration > total) {
+        keep = trimEnd(keep, start + media.duration - total, media.duration);
+      }
+      final talks = !voice && _project.speakers.isNotEmpty;
+      final sound = SoundItem(id: _newId(), media: media.id, keep: keep, start: start, voice: voice,
+        volume: talks ? 0.25 : 1);
+      _selected = sound.id;
+      return _project.copyWith(media: {..._project.media, media.id: media}, sounds: [..._project.sounds, sound]);
+    });
+
+  Future<String?> _bring(List<({String path, String name})> picked,
+    StudioProject Function(StudioMedia media) place, {bool soundOnly = false}) async {
+    if (picked.isEmpty) return null;
+    _after = _project.clipAt(position)?.clip.id;
+    final problems = <String>[];
+    await _work(soundOnly ? 'Abrindo o áudio' : 'Trazendo da galeria', (stage, progress) async {
+      final before = _project;
+      for (final (index, item) in picked.indexed) {
+        if (_canceled) break;
+        stage(picked.length == 1 ? item.name : '${index + 1} de ${picked.length}: ${item.name}');
+        progress(index / picked.length);
+        try {
+          final media = await files.bring(item.path, item.name, soundOnly: soundOnly);
+          if (_gone) return;
+          _project = place(media);
+        } on CanceledWork {
+          break;
+        } on StateError catch (error) {
+          problems.add(error.message);
+        } on Object {
+          problems.add('Não consegui abrir “${item.name}”. Tente com outro arquivo.');
+        }
+      }
+      final now = _project;
+      _project = before;
+      if (!identical(now, before)) edit(now);
+    });
+    final chosen = selected;
+    if (chosen is SoundItem && chosen.voice) unawaited(_peek(chosen));
+    return problems.isEmpty ? null : problems.join('\n');
+  }
+
+  // ---- Editar
+
+  void remove(String id) {
+    unawaited(player.pause());
+    edit(_project.replacing(id, const []));
+  }
+
+  /// Divide na hora em que a prévia está.
+  bool split(String id) {
+    final item = _project.find(id);
+    if (item == null) return false;
+    final start = _project.startOf(item);
+    final halves = splitKeep(item.keep, position - start);
+    if (halves == null) return false;
+    final second = item.withKeep(halves.$2).withId(_newId());
+    edit(_project.replacing(id, [
+      item.withKeep(halves.$1),
+      if (second is FloatingItem) second.withStart(start + keptDuration(halves.$1)) else second]));
+    select(second.id);
+    return true;
+  }
+
+  void duplicate(String id) {
+    final item = _project.find(id);
+    if (item == null) return;
+    final copy = item.withId(_newId());
+    edit(_project.replacing(id, [item, if (copy is FloatingItem) copy.withStart(copy.end) else copy]));
+    select(copy.id);
+  }
+
+  void change(StudioItem item) => edit(_project.replacing(item.id, [item]));
+
+  /// Leva um item da faixa principal para outro lugar da fila.
+  void moveClip(String id, int to) {
+    final clips = [..._project.clips];
+    final from = clips.indexWhere((clip) => clip.id == id);
+    if (from < 0 || from == to) return;
+    clips.insert(to, clips.removeAt(from));
+    edit(_project.withClips(clips));
+  }
+
+  void setFormat(CanvasFormat format) => edit(_project.copyWith(format: format));
+
+  Future<void> setLook(CaptionLook look) async {
+    edit(_project.copyWith(look: look));
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('caption_font', look.font.name);
+    await prefs.setString('caption_style', look.style.name);
+    if (look.place case final place?) await prefs.setString('caption_place', place.toText());
+  }
+
+  void removeCaptions() => edit(_project.copyWith(captions: false));
+
+  /// Corrige o texto de uma legenda. Vazio apaga.
+  void rewrite(PlacedCue placed, String text) {
+    final heard = _project.heard[placed.media]!;
+    final cue = heard.cues[placed.index];
+    final words = retimeWords(cue.words, text, cue.start, cue.end, heard.speech);
+    edit(_project.copyWith(heard: {..._project.heard, placed.media: heard.copyWith(cues: [
+      ...heard.cues.take(placed.index),
+      if (words.isNotEmpty) SubtitleCueData(start: cue.start, end: cue.end, text: text, words: words),
+      ...heard.cues.skip(placed.index + 1),
+    ])}));
+  }
+
+  /// O texto inteiro de uma legenda, mesmo que um corte esconda parte dela.
+  String textOf(PlacedCue placed) => _project.heard[placed.media]!.cues[placed.index].text;
+
+  // ---- Ouvir a fala
+
+  Future<Narration> _speechOf(StudioMedia media, StageCallback stage, ProgressCallback progress) {
+    if (_project.heard[media.id] case final heard?) return Future.value(heard);
+    return _listening[media.id] ??= () async {
+      try {
+        final heard = await ears.findSpeech(media, pace, stage, progress);
+        if (!_gone) _remember(media.id, heard);
+        return heard;
+      } finally {
+        unawaited(_listening.remove(media.id));
+      }
+    }();
+  }
+
+  /// Guarda o que foi ouvido sem virar uma edição.
+  void _remember(String media, Narration heard) {
+    _project = _project.copyWith(heard: {..._project.heard, media: heard});
+    _save();
+    _tell();
+  }
+
+  /// Verdadeiro se este item está cortado do jeito que o plano manda.
+  bool _follows(StudioItem item, Narration? heard) => heard != null &&
+      listEquals(item.keep, keepInside(heard.timeline.keepRanges, spanOf(item.keep)));
+
+  bool isCut(StudioItem item) {
+    final heard = _project.heard[item.media];
+    return heard != null && heard.speech.isNotEmpty && item.keep.length > 1 && _follows(item, heard);
+  }
+
+  /// O que o corte automático tiraria deste item, com os tempos da linha do tempo.
+  List<TimeRange> toCut(StudioItem item) {
+    final heard = _project.heard[item.media];
+    if (heard == null || heard.speech.isEmpty) return const [];
+    final plan = keepInside(heard.timeline.keepRanges, spanOf(item.keep));
+    if (plan.isEmpty) return const [];
+    final start = _project.startOf(item);
+    final result = <TimeRange>[];
+    void add(Duration from, Duration to) {
+      final begin = start + keptAt(item.keep, from), end = start + keptAt(item.keep, to);
+      if (end - begin >= const Duration(milliseconds: 40)) result.add(TimeRange(begin, end));
+    }
+    var at = item.keep.first.start;
+    for (final range in plan) {
+      add(at, range.start);
+      at = range.end;
+    }
+    add(at, item.keep.last.end);
+    return result;
+  }
+
+  /// Quem o corte automático pega: o item tocado, ou quem fala no vídeo.
+  List<StudioItem> targets(String? id) {
+    final item = _project.find(id);
+    return item != null ? [item] : _project.speakers;
+  }
+
+  StudioProject _applying(StudioProject project, Map<String, Narration> heard, bool Function(StudioItem item) which) {
+    var next = project.copyWith(heard: {...project.heard, ...heard});
+    for (final item in <StudioItem>[...project.clips, ...project.sounds]) {
+      final plan = next.heard[item.media];
+      if (plan == null || plan.speech.isEmpty || !which(item)) continue;
+      final keep = keepInside(plan.timeline.keepRanges, spanOf(item.keep));
+      if (keep.isNotEmpty && !listEquals(keep, item.keep)) next = next.replacing(item.id, [item.withKeep(keep)]);
+    }
+    return next;
+  }
+
+  /// Tira as pausas. Devolve o que dizer à pessoa.
+  Future<String> cutPauses(List<StudioItem> items) async {
+    if (items.isEmpty) return 'Coloque um vídeo com fala ou uma narração primeiro.';
+    final before = _project.duration;
+    final ids = {for (final item in items) item.id};
+    final done = await _work('Cortando as pausas', (stage, progress) async {
+      final heard = <String, Narration>{};
+      for (final media in {for (final item in items) item.media}) {
+        final speech = await _speechOf(_project.media[media]!, stage, progress);
+        heard[media] = speech.withAllRetakes(removed: true).withPace(pace);
+      }
+      if (heard.values.every((item) => item.speech.isEmpty)) throw StateError('Não encontrei nenhuma fala aí.');
+      edit(_applying(_project, heard, (item) => ids.contains(item.id)));
+    });
+    if (done != null) return done;
+    final less = before - _project.duration;
+    return less > const Duration(milliseconds: 50)
+        ? 'Tirei ${(less.inMilliseconds / 1000).toStringAsFixed(1).replaceAll('.', ',')} segundos de pausas.'
+        : 'Pronto, sem pausas.';
+  }
+
+  /// Refaz os cortes num ritmo novo.
+  Future<void> setPace(CutPace value, List<StudioItem> items) async {
+    pace = value;
+    _tell();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('cut_pace', value.name);
+    final heard = {
+      for (final item in items)
+        if (_project.heard[item.media] case final speech? when speech.speech.isNotEmpty) item.media: speech.withPace(value),
+    };
+    final ids = {for (final item in items) if (isCut(item)) item.id};
+    if (heard.isNotEmpty) edit(_applying(_project, heard, (item) => ids.contains(item.id)));
+  }
+
+  /// Traz as pausas e as repetições de volta.
+  void uncut(List<StudioItem> items) {
+    var next = _project;
+    for (final item in items) {
+      next = next.replacing(item.id, [item.withKeep([spanOf(item.keep)])]);
+    }
+    edit(next.copyWith(heard: {
+      ...next.heard,
+      for (final item in items)
+        if (next.heard[item.media] case final heard?) item.media: heard.withAllRetakes(removed: false),
+    }));
+  }
+
+  void setRetake(String media, int index, {required bool removed}) {
+    final old = _project.heard[media]!;
+    final cut = {for (final item in <StudioItem>[..._project.clips, ..._project.sounds])
+      if (item.media == media && _follows(item, old)) item.id};
+    edit(_applying(_project, {media: old.withRetake(index, removed: removed)}, (item) => cut.contains(item.id)));
+  }
+
+  /// Escreve a fala dos arquivos que ainda não foram escritos.
+  Future<Map<String, Narration>> _writeAll(Iterable<String> medias, StageCallback stage,
+    ProgressCallback progress) async {
+    final result = <String, Narration>{};
+    final all = medias.toList();
+    for (final (index, id) in all.indexed) {
+      final media = _project.media[id]!;
+      final part = all.length > 1 ? 'Arquivo ${index + 1} de ${all.length}. ' : '';
+      var heard = await _speechOf(media, (text) => stage('$part$text'), progress);
+      if (heard.speech.isNotEmpty && heard.retakes == null) {
+        heard = await ears.write(media, heard, model, (text) => stage('$part$text'), progress);
+        if (_gone) return result;
+      }
+      result[id] = heard;
+    }
+    return result;
+  }
+
+  /// Procura e tira as frases faladas de novo.
+  Future<String> cutRetakes(List<StudioItem> items) async {
+    final ids = {for (final item in items) item.id};
+    final done = await _work('Procurando frases repetidas', (stage, progress) async {
+      final heard = await _writeAll({for (final item in items) item.media}, stage, progress);
+      if (heard.values.every((item) => item.speech.isEmpty)) throw StateError('Não encontrei nenhuma fala aí.');
+      edit(_applying(_project, {
+        for (final entry in heard.entries) entry.key: entry.value.withAllRetakes(removed: true),
+      }, (item) => ids.contains(item.id)));
+    });
+    if (done != null) return done;
+    final found = {for (final item in items) item.media}
+      .fold(0, (total, media) => total + (_project.heard[media]?.retakes?.length ?? 0));
+    return switch (found) {
+      0 => 'Não achei nenhuma frase repetida.',
+      1 => 'Tirei 1 frase repetida.',
+      _ => 'Tirei $found frases repetidas.',
+    };
+  }
+
+  /// Cria a legenda de quem fala no vídeo.
+  Future<String?> makeCaptions() async {
+    final speakers = _project.speakers;
+    if (speakers.isEmpty) return 'Coloque um vídeo com fala ou uma narração primeiro.';
+    return _work('Escrevendo a legenda', (stage, progress) async {
+      final before = _project.heard;
+      final heard = await _writeAll({for (final item in speakers) item.media}, stage, progress);
+      if (heard.values.every((item) => item.cues.isEmpty)) throw StateError('Não encontrei fala para legendar.');
+      final items = <StudioItem>[..._project.clips, ..._project.sounds];
+      final cut = {for (final item in items) if (item.keep.length > 1 && _follows(item, before[item.media])) item.id};
+      final plans = {
+        for (final entry in heard.entries)
+          // Sem corte, a frase repetida continua no vídeo, e por isso na legenda.
+          entry.key: before[entry.key]?.retakes != null ? entry.value
+              : entry.value.withAllRetakes(removed: items.any((item) => item.media == entry.key && cut.contains(item.id))),
+      };
+      edit(_applying(_project, plans, (item) => cut.contains(item.id)).copyWith(captions: true));
+    });
+  }
+
+  Future<void> setModel(TranscriptionModel value) async {
+    model = value;
+    _tell();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('transcription_model', value.name);
+  }
+
+  // ---- Trabalhos demorados
+
+  /// Devolve nulo se deu certo, ou o que dizer à pessoa.
+  Future<String?> _work(String title,
+    Future<void> Function(StageCallback stage, ProgressCallback progress) body) async {
+    if (_job != null) return 'Espere terminar o que está em andamento.';
+    unawaited(player.pause());
+    _canceled = false;
+    _job = (title: title, stage: '', progress: null);
+    _tell();
+    unawaited(DeviceBridge.keepScreenOn(true));
+    try {
+      await body(
+        (text) {
+          if (_job != null) _job = (title: title, stage: text, progress: null);
+          _tell();
+        },
+        (value) {
+          if (_job case final now?) _job = (title: title, stage: now.stage, progress: value);
+          _tell();
+        });
+      return null;
+    } on CanceledWork {
+      return 'Cancelado.';
+    } on StateError catch (error) {
+      return _canceled ? 'Cancelado.' : error.message;
+    } on Object catch (error) {
+      return _canceled ? 'Cancelado.' : 'Não deu certo: $error';
+    } finally {
+      unawaited(DeviceBridge.keepScreenOn(false));
+      _job = null;
+      _tell();
+    }
+  }
+
+  void cancelJob() {
+    _canceled = true;
+    ears.cancel();
+    files.tools.cancel();
+    if (_job case final now?) _job = (title: now.title, stage: 'Cancelando…', progress: null);
+    _tell();
+  }
+
+  /// Monta o vídeo pronto. Devolve o arquivo ou o aviso.
+  Future<({File? file, String? problem})> export(String name) async {
+    File? result;
+    final problem = await _work('Montando o vídeo', (stage, progress) async {
+      stage('Deixe o app aberto até terminar.');
+      result = await StudioRender(_project, files).render(File('${files.folder.path}/pronto/$name.mp4'),
+        onProgress: (value) {
+          if (_canceled) throw const CanceledWork();
+          progress(value);
+        });
+    });
+    return (file: problem == null ? result : null, problem: problem);
+  }
+
+  // ---- Desenhos da linha do tempo
+
+  Uint8List? waveOf(StudioMedia media) {
+    if (media.hasSound && _asked.add('w${media.id}')) {
+      unawaited(files.waveOf(media).then((wave) {
+        _waves[media.id] = wave;
+        _tell();
+      }, onError: (_) {}));
+    }
+    return _waves[media.id];
+  }
+
+  List<ui.Image>? thumbsOf(StudioMedia media) {
+    if (media.hasPicture && _asked.add('t${media.id}')) unawaited(_loadThumbs(media));
+    return _thumbs[media.id];
+  }
+
+  Future<void> _loadThumbs(StudioMedia media) async {
+    try {
+      final images = <ui.Image>[];
+      for (final file in await files.thumbs(media)) {
+        final codec = await ui.instantiateImageCodec(await file.readAsBytes());
+        images.add((await codec.getNextFrame()).image);
+        codec.dispose();
+        if (_gone) return;
+      }
+      if (images.isEmpty) return;
+      _thumbs[media.id] = images;
+      _tell();
+    } on Object {
+      // Sem miniatura, a faixa fica lisa.
+    }
+  }
+
+  @override
+  void dispose() {
+    _gone = true;
+    if (_job != null) {
+      ears.cancel();
+      files.tools.cancel();
+      unawaited(DeviceBridge.keepScreenOn(false));
+    }
+    if (_saveTimer != null) unawaited(_saveNow());
+    player.dispose();
+    super.dispose();
+  }
+}

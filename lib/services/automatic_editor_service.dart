@@ -2,16 +2,14 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:ffmpeg_kit_flutter_new_video/ffmpeg_kit.dart';
-import 'package:ffmpeg_kit_flutter_new_video/ffmpeg_kit_config.dart';
 import 'package:ffmpeg_kit_flutter_new_video/ffprobe_kit.dart';
 import 'package:ffmpeg_kit_flutter_new_video/return_code.dart';
 import 'package:ffmpeg_kit_flutter_new_video/stream_information.dart';
 import 'package:flutter/services.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:whisper_cpp_flutter_plus/whisper_cpp_flutter_plus.dart';
 
 import '../widgets/caption_painter.dart';
-import 'caption_fonts.dart';
+import 'caption_files.dart';
 import 'caption_look.dart';
 import 'caption_words.dart';
 import 'edit_timeline.dart';
@@ -269,9 +267,9 @@ class AutomaticEditorService {
     if (blocks.isEmpty) {
       graph.write('[vcat]null[vout]');
     } else {
-      final fonts = await _installFont(look.font);
-      graph.write('[vcat]subtitles=filename=\'${_escapeFilterPath(captions.path)}\''
-          ':fontsdir=\'${_escapeFilterPath(fonts.path)}\'[vout]');
+      final fonts = await installCaptionFont(look.font);
+      graph.write('[vcat]subtitles=filename=\'${escapeFilterPath(captions.path)}\''
+          ':fontsdir=\'${escapeFilterPath(fonts.path)}\'[vout]');
     }
 
     final filterScript = File('${directory.path}/render_filter.txt');
@@ -326,21 +324,6 @@ class AutomaticEditorService {
     return output;
   }
 
-  /// Copia a fonte escolhida para uma pasta de onde o FFmpeg consegue ler. As
-  /// do Android ficam de reserva, para os sinais que a fonte não tem.
-  Future<Directory> _installFont(CaptionFont font) async {
-    if (Platform.isAndroid) await FFmpegKitConfig.setFontDirectory('/system/fonts');
-    final support = await getApplicationSupportDirectory();
-    final directory = Directory('${support.path}/fontes');
-    await directory.create(recursive: true);
-    final data = await rootBundle.load(font.asset);
-    final file = File('${directory.path}/${font.fileName}');
-    if (!await file.exists() || await file.length() != data.lengthInBytes) {
-      await file.writeAsBytes(data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes), flush: true);
-    }
-    return directory;
-  }
-
   /// O celular costuma gravar deitado e só anotar no arquivo que é para girar.
   Size _displaySize(StreamInformation stream) {
     final width = stream.getWidth() ?? 0;
@@ -356,7 +339,4 @@ class AutomaticEditorService {
     if (width <= 0 || height <= 0) return const Size(720, 1280);
     return sideways ? Size(height.toDouble(), width.toDouble()) : Size(width.toDouble(), height.toDouble());
   }
-
-  String _escapeFilterPath(String path) => path
-      .replaceAll(r'\', r'\\').replaceAll(':', r'\:').replaceAll("'", r"\'");
 }
