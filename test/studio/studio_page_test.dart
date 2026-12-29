@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -41,6 +42,7 @@ class _NoPlayer extends VideoPlayerPlatform {
 
 class _Ears implements StudioEars {
   int written = 0;
+  Completer<void>? hold;
   double? Function()? bar;
   final bars = <double?>[];
   @override
@@ -53,8 +55,8 @@ class _Ears implements StudioEars {
   }
 
   @override
-  Future<Narration> write(StudioMedia media, Narration heard, TranscriptionModel model, StageCallback onStage,
-    ProgressCallback onProgress) async {
+  Future<Recognition> write(StudioMedia media, Narration heard, TranscriptionModel model, StageCallback onStage,
+    ProgressCallback onProgress, {required bool repeatsOnly}) async {
     written++;
     onStage('Baixando: 10 de 190 MB');
     onProgress(.1);
@@ -62,10 +64,11 @@ class _Ears implements StudioEars {
     bars.add(bar?.call());
     onStage('Transcrevendo');
     bars.add(bar?.call());
-    return heard.copyWith(retakes: const [], cues: [
-      SubtitleCueData.fromWords([
+    await hold?.future;
+    return Recognition(measuredWords: true, modelPath: '', draft: repeatsOnly, retakes: const [], cues: [
+      RecognizedCue(start: ms(200), end: ms(1400), text: 'O espirro', confidence: 1, words: [
         CaptionWord(text: 'O', start: ms(200), end: ms(400)), CaptionWord(text: 'espirro', start: ms(400), end: ms(1400))]),
-      SubtitleCueData.fromWords([
+      RecognizedCue(start: ms(2400), end: ms(3600), text: 'rasgou tudo.', confidence: 1, words: [
         CaptionWord(text: 'rasgou', start: ms(2400), end: ms(3000)), CaptionWord(text: 'tudo.', start: ms(3000), end: ms(3600))]),
     ]);
   }
@@ -256,9 +259,9 @@ void main() {
     await tester.tap(find.text('Legenda'));
     await settle(3);
     expect(find.text('O texto sai do que é falado na narração.'), findsOneWidget);
-    ears.bar = () => c().job?.progress;
+    ears.bar = () => c().search?.progress;
     await tester.tap(find.text('Criar legenda'));
-    await until(() => c().project.captions && c().job == null);
+    await until(() => c().project.captions && c().search == null);
     expect(ears.written, 1);
     expect(ears.bars, [.1, null]);
     await settle();

@@ -39,10 +39,11 @@ class SpeechEngine {
   /// Chamado no começo de cada trabalho, para um cancelamento antigo não valer.
   void begin() => _cancelled = false;
 
-  void cancel() {
+  /// Com [sound] falso, o FFmpeg continua: outro trabalho pode estar usando.
+  void cancel({bool sound = true}) {
     _cancelled = true;
     _task?.cancel();
-    FFmpegKit.cancel();
+    if (sound) FFmpegKit.cancel();
   }
 
   /// A pasta de trabalho do projeto. Apagar o projeto apaga esta pasta.
@@ -118,10 +119,30 @@ class SpeechEngine {
   static Future<List<Restart>> _findRestarts(Float32List samples, List<TimeRange> speech) =>
       Isolate.run(() => findRestarts(samples, speech));
 
-  /// Transcreve [wav] em português. As frases faladas de novo dentro de [speech]
-  /// saem separadas do resto do texto.
-  Future<Recognition> recognize(File wav, List<TimeRange> speech, Directory folder, TranscriptionModel model,
+  /// Só procura as frases faladas de novo.
+  ///
+  /// O modelo leve acha as mesmas que o grande e escuta umas quatro vezes mais
+  /// rápido. O texto dele erra mais, então, para quem escolheu o grande, sai como
+  /// rascunho.
+  Future<Recognition> findRepeats(File wav, List<TimeRange> speech, Directory folder, TranscriptionModel chosen,
     StageCallback onStage, ProgressCallback onProgress) async {
+    var model = TranscriptionModel.leve;
+    if (chosen != model) {
+      try {
+        await ensureModel(model, onStage, onProgress);
+      } on StateError {
+        // Sem internet ou sem espaço para ele, o que já está no celular serve.
+        if (_cancelled || !await _hasModel(chosen)) rethrow;
+        model = chosen;
+      }
+    }
+    return recognize(wav, speech, folder, model, onStage, onProgress, draft: model != chosen);
+  }
+
+  /// Transcreve [wav] em português. As frases faladas de novo dentro de [speech]
+  /// saem separadas do resto do texto. Se elas já são [known], só o resto é ouvido.
+  Future<Recognition> recognize(File wav, List<TimeRange> speech, Directory folder, TranscriptionModel model,
+    StageCallback onStage, ProgressCallback onProgress, {List<Retake>? known, bool draft = false}) async {
     // A hora fina das palavras usa uma parte do motor que, em casos raros, fecha
     // o app. Se isso acontecer duas vezes neste projeto, a próxima vai sem ela.
     final attempts = File('${folder.path}/tentativas.txt');
@@ -141,18 +162,18 @@ class SpeechEngine {
       final Heard heard;
       try {
         onStage('Procurando frases faladas de novo…');
-        final restarts = await _findRestarts(samples, speech);
+        final restarts = known != null ? const <Restart>[] : await _findRestarts(samples, speech);
         if (_cancelled) throw StateError('Processamento cancelado.');
         final loaded = engine;
-        heard = await hear(samples, speech, restarts, onProgress: onProgress,
-          onPart: (part, parts) => onStage('Transcrevendo em português${parts > 1 ? ', parte $part de $parts' : ''}. '
-            'Pode levar alguns minutos, deixe o app aberto.'),
+        final clock = Stopwatch()..start();
+        heard = await hear(samples, speech, restarts, known: known, onProgress: onProgress,
+          onPart: (part, parts) => onStage(listeningStage(part, parts, clock.elapsed)),
           listen: (sound, onProgress) => _listen(loaded, sound, onProgress));
       } finally {
         if (precise && await attempts.exists()) await attempts.delete();
       }
       return Recognition(modelPath: modelFile.path, measuredWords: precise,
-        cues: heard.cues, retakes: heard.retakes);
+        cues: heard.cues, retakes: heard.retakes, draft: draft);
     } finally {
       engine?.dispose();
     }
@@ -201,6 +222,16 @@ class SpeechEngine {
     final words = segment.tokens.where((token) => !token.text.startsWith('[')).toList();
     if (words.isEmpty) return 0;
     return words.fold<double>(0, (sum, token) => sum + token.probability) / words.length;
+  }
+
+  static Future<bool> _hasModel(TranscriptionModel model) async {
+    final models = WhisperModelManager();
+    try {
+      final file = await models.find(model.fileName);
+      return file != null && await file.length() == model.bytes;
+    } finally {
+      models.close();
+    }
   }
 
   /// O arquivo do modelo de transcrição, baixado se ainda não estiver aqui.
@@ -253,10 +284,28 @@ class SpeechEngine {
   }
 }
 
+/// O que dizer enquanto escuta. Todas as partes demoram parecido, então o tempo
+/// das que já foram diz quanto falta.
+String listeningStage(int part, int parts, Duration spent) {
+  final done = part - 1;
+  final String left;
+  if (done == 0) {
+    left = 'Pode levar alguns minutos.';
+  } else {
+    final minutes = (spent.inSeconds * (parts - done) / done / 60).ceil();
+    left = minutes <= 1 ? 'Falta menos de 1 minuto.' : 'Faltam uns $minutes minutos.';
+  }
+  return 'Escutando a fala${parts > 1 ? ', parte $part de $parts' : ''}. $left Deixe o app aberto.';
+}
+
 /// O que o Whisper ouviu.
 class Recognition {
   const Recognition({required this.cues, required this.modelPath, required this.measuredWords,
-    this.retakes = const []});
+    this.retakes = const [], this.draft = false});
+
+  /// Verdadeiro quando só as repetições interessavam: o texto ainda deve ser
+  /// escrito pelo modelo que a pessoa escolheu.
+  final bool draft;
 
   /// O texto sem o que está em [retakes].
   final List<RecognizedCue> cues;

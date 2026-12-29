@@ -162,31 +162,45 @@ List<TimeRange> splitPhrases(Float32List samples, List<TimeRange> speech, Iterab
 List<Listening> planListening(List<TimeRange> phrases) {
   if (phrases.isEmpty) return const [];
   final length = phrases.fold(Duration.zero, (sum, phrase) => sum + phrase.duration + _between);
+  final spoken = [for (var i = 0; i < phrases.length; i++) i];
+  // Uma frase comprida só cabe numa escuta quase vazia. Se as curtas já ocuparam
+  // todas, em vez de gastar mais uma, as compridas entram primeiro.
+  final longest = [...spoken]
+    ..sort((a, b) {
+      final longer = phrases[b].duration.compareTo(phrases[a].duration);
+      return longer != 0 ? longer : a - b;
+    });
   for (var count = max(min(2, phrases.length), (length / _longest).ceil());; count++) {
-    final windows = [for (var i = 0; i < count; i++) <int>[]];
-    final lengths = List.filled(count, Duration.zero);
-    var fits = true;
-    for (var i = 0; i < phrases.length && fits; i++) {
-      final own = phrases[i].duration;
-      int? best;
-      for (var k = 0; k < count; k++) {
-        if (windows[k].isNotEmpty && (windows[k].last == i - 1 || lengths[k] + _between + own > _longest)) continue;
-        if (best == null || lengths[k] < lengths[best]) best = k;
-      }
-      if (best == null) {
-        fits = false;
-      } else {
-        lengths[best] += own + (windows[best].isEmpty ? Duration.zero : _between);
-        windows[best].add(i);
-      }
-    }
-    if (!fits) continue;
+    final windows = _pack(phrases, spoken, count) ?? _pack(phrases, longest, count);
+    if (windows == null) continue;
     return [
       for (final window in windows)
         if (window.isNotEmpty) _spread(window).fold(Listening(), (listening, i) =>
           listening..add([phrases[i]], silence: _between)),
     ];
   }
+}
+
+/// As frases em [count] escutas, postas na ordem de [order], ou nulo se não cabem.
+List<List<int>>? _pack(List<TimeRange> phrases, List<int> order, int count) {
+  final windows = [for (var i = 0; i < count; i++) <int>{}];
+  final lengths = List.filled(count, Duration.zero);
+  for (final i in order) {
+    final own = phrases[i].duration;
+    int? best;
+    for (var k = 0; k < count; k++) {
+      final window = windows[k];
+      if (window.isNotEmpty && (window.contains(i - 1) || window.contains(i + 1) ||
+          lengths[k] + _between + own > _longest)) {
+        continue;
+      }
+      if (best == null || lengths[k] < lengths[best]) best = k;
+    }
+    if (best == null) return null;
+    lengths[best] += own + (windows[best].isEmpty ? Duration.zero : _between);
+    windows[best].add(i);
+  }
+  return [for (final window in windows) [...window]..sort()];
 }
 
 /// As frases na ordem em que foram ditas, em poucas escutas de tamanho parecido.
@@ -292,7 +306,11 @@ Future<List<Retake>> _findRetakes(List<CaptionWord> words, List<TimeRange> speec
 
 /// Ouve a gravação toda, com [listen] fazendo cada escuta, e separa as frases
 /// faladas de novo. [hints] são os lugares em que o som parece recomeçar.
+///
+/// Com [known], as repetições já foram achadas antes: as que saíram do vídeo não
+/// são ouvidas outra vez, e só o texto do resto é escrito.
 Future<Heard> hear(Float32List samples, List<TimeRange> speech, List<Restart> hints, {
+  List<Retake>? known,
   required Listen listen,
   required void Function(int part, int parts) onPart,
   required void Function(double progress) onProgress,
@@ -310,6 +328,42 @@ Future<Heard> hear(Float32List samples, List<TimeRange> speech, List<Restart> hi
       done++;
     }
     return cues..sort((a, b) => a.start.compareTo(b.start));
+  }
+
+  if (known != null) {
+    final out = [for (final retake in known) if (retake.removed) retake.range];
+    final kept = [for (final retake in known) if (!retake.removed) retake.range];
+    speech = [
+      for (final range in speechOutside(speech, out))
+        if (range.duration >= const Duration(milliseconds: 100)) range,
+    ];
+    // Em silêncio, para as sobras delas não parecerem uma fala perdida.
+    samples = Float32List.fromList(samples);
+    for (final range in out) {
+      samples.fillRange(min(range.start.inMilliseconds * 16, samples.length),
+        min(range.end.inMilliseconds * 16, samples.length), 0);
+    }
+    final phrases = splitPhrases(samples, speech, [for (final range in kept) ...[range.start, range.end]]..sort());
+    // Uma repetição que ficou não pode ser ouvida junto da outra vez em que foi dita.
+    final cues = speech.isEmpty ? <RecognizedCue>[]
+        : await run(kept.isEmpty ? planInOrder(phrases) : planListening(phrases));
+    onProgress(1);
+    List<SubtitleCueData> inside(TimeRange range) => [
+      for (final cue in cues)
+        if ([
+          for (final word in cue.words)
+            if ((word.start + word.end) ~/ 2 >= range.start && (word.start + word.end) ~/ 2 < range.end) word,
+        ] case final words when words.isNotEmpty) SubtitleCueData.fromWords(words),
+    ];
+    return (
+      cues: _joinSentences(cuesOutside(cues, kept)),
+      retakes: [
+        for (final retake in known)
+          if (retake.removed) retake
+          else if (inside(retake.range) case final better when better.isNotEmpty) retake.copyWith(cues: better)
+          else retake,
+      ],
+    );
   }
 
   final phrases = splitPhrases(samples, speech, [for (final hint in hints) hint.start]);

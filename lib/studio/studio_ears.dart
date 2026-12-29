@@ -1,8 +1,11 @@
+import 'dart:io';
+
 import '../services/edit_timeline.dart';
 import '../services/narration_service.dart';
 import '../services/retakes.dart';
 import '../services/speech_engine.dart';
 import '../services/transcription_models.dart';
+import 'media_tools.dart';
 import 'studio_files.dart';
 import 'studio_project.dart';
 
@@ -10,9 +13,10 @@ import 'studio_project.dart';
 abstract class StudioEars {
   Future<Narration> findSpeech(StudioMedia media, CutPace pace, StageCallback onStage, ProgressCallback onProgress);
 
-  /// Escreve a fala e acha as frases repetidas.
-  Future<Narration> write(StudioMedia media, Narration heard, TranscriptionModel model, StageCallback onStage,
-    ProgressCallback onProgress);
+  /// Escreve a fala e acha as frases repetidas. Com [repeatsOnly], só acha as
+  /// repetidas, que é bem mais rápido, e o texto fica de rascunho.
+  Future<Recognition> write(StudioMedia media, Narration heard, TranscriptionModel model, StageCallback onStage,
+    ProgressCallback onProgress, {required bool repeatsOnly});
   void cancel();
 }
 
@@ -20,9 +24,21 @@ class PhoneEars implements StudioEars {
   PhoneEars(this.files);
   final StudioFiles files;
   final _engine = SpeechEngine();
+  // Separado do resto do editor: parar de ouvir não para um vídeo sendo montado.
+  final _tools = PhoneMediaTools();
 
   @override
-  void cancel() => _engine.cancel();
+  void cancel() {
+    _engine.cancel(sound: false);
+    _tools.cancel();
+  }
+
+  /// Sai do som já alinhado com a imagem, para o corte cair no lugar certo.
+  Future<File> _sound(StudioMedia media, Directory folder) async {
+    final wav = File('${folder.path}/audio_16k_mono.wav');
+    await _tools.ffmpeg(['-i', files.wavOf(media), '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', wav.path]);
+    return wav;
+  }
 
   @override
   Future<Narration> findSpeech(StudioMedia media, CutPace pace, StageCallback onStage,
@@ -30,8 +46,7 @@ class PhoneEars implements StudioEars {
     _engine.begin();
     final folder = await files.speechFolder(media).create(recursive: true);
     onStage('Preparando o som…');
-    // Sai do som já alinhado com a imagem, para o corte cair no lugar certo.
-    final wav = await _engine.extractSound(files.wavOf(media), folder);
+    final wav = await _sound(media, folder);
     final speech = await _engine.findSpeech(wav, onStage, onProgress);
     return Narration(speech: speech, pace: pace, timeline: speech.isEmpty
         ? EditTimeline(sourceDuration: media.duration, keepRanges: [TimeRange(Duration.zero, media.duration)])
@@ -39,13 +54,16 @@ class PhoneEars implements StudioEars {
   }
 
   @override
-  Future<Narration> write(StudioMedia media, Narration heard, TranscriptionModel model, StageCallback onStage,
-    ProgressCallback onProgress) async {
+  Future<Recognition> write(StudioMedia media, Narration heard, TranscriptionModel model, StageCallback onStage,
+    ProgressCallback onProgress, {required bool repeatsOnly}) async {
     _engine.begin();
     final folder = await files.speechFolder(media).create(recursive: true);
     onStage('Preparando o som…');
-    final wav = await _engine.extractSound(files.wavOf(media), folder);
-    return heard.withRecognition(await _engine.recognize(wav, heard.speech, folder, model, onStage, onProgress));
+    final wav = await _sound(media, folder);
+    return repeatsOnly
+        ? _engine.findRepeats(wav, heard.speech, folder, model, onStage, onProgress)
+        : _engine.recognize(wav, heard.speech, folder, model, onStage, onProgress,
+            known: heard.draft ? heard.retakes : null);
   }
 }
 

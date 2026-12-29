@@ -14,7 +14,7 @@ import 'transcription_models.dart';
 /// Uma narração em áudio e o plano de cortes dela.
 class Narration {
   const Narration({required this.speech, required this.timeline, required this.pace,
-    this.cues = const [], this.measuredWords = false, this.finishedPath, this.retakes});
+    this.cues = const [], this.measuredWords = false, this.finishedPath, this.retakes, this.draft = false});
 
   factory Narration.fromJson(Map<String, dynamic> json) => Narration(
     speech: [
@@ -28,6 +28,7 @@ class Narration {
     measuredWords: json['measuredWords'] == true,
     finishedPath: json['finishedPath'] as String?,
     retakes: json['retakes'] == null ? null : Retake.listFromJson(json['retakes']),
+    draft: json['draft'] == true,
   );
 
   final List<TimeRange> speech;
@@ -44,6 +45,9 @@ class Narration {
   /// As frases faladas de novo. Nulo enquanto elas não foram procuradas.
   final List<Retake>? retakes;
 
+  /// Verdadeiro quando [cues] é só o rascunho de quem procurou as repetições.
+  final bool draft;
+
   Map<String, Object?> toJson() => {
     'version': 1,
     'speech': [for (final range in speech) range.toJson()],
@@ -53,13 +57,15 @@ class Narration {
     'measuredWords': measuredWords,
     'finishedPath': finishedPath,
     if (retakes case final retakes?) 'retakes': [for (final retake in retakes) retake.toJson()],
+    if (draft) 'draft': true,
   };
 
   Narration copyWith({EditTimeline? timeline, CutPace? pace, List<TimeRange>? speech,
-    List<SubtitleCueData>? cues, bool? measuredWords, String? finishedPath, List<Retake>? retakes}) => Narration(
+    List<SubtitleCueData>? cues, bool? measuredWords, String? finishedPath, List<Retake>? retakes,
+    bool? draft}) => Narration(
       speech: speech ?? this.speech, timeline: timeline ?? this.timeline, pace: pace ?? this.pace,
       cues: cues ?? this.cues, measuredWords: measuredWords ?? this.measuredWords,
-      finishedPath: finishedPath ?? this.finishedPath, retakes: retakes ?? this.retakes,
+      finishedPath: finishedPath ?? this.finishedPath, retakes: retakes ?? this.retakes, draft: draft ?? this.draft,
     );
 
   Narration withPace(CutPace pace) => copyWith(pace: pace, timeline: planCuts(
@@ -93,7 +99,7 @@ class Narration {
       if (retake.removed) timeline = timeline.withoutRetake(retake.range, plan.speech, pace);
     }
     return copyWith(speech: plan.speech, timeline: timeline, cues: visibleCues(plan.cues, retakes),
-      measuredWords: heard.measuredWords, retakes: retakes);
+      measuredWords: heard.measuredWords, retakes: retakes, draft: heard.draft);
   }
 
   /// O texto para copiar, com os tempos do áudio já cortado.
@@ -232,14 +238,20 @@ class NarrationService {
     }
   }
 
+  /// Escreve o texto e acha as frases repetidas. Com [repeatsOnly], só acha as
+  /// repetidas, que é bem mais rápido, e o texto fica de rascunho.
   Future<Narration> transcribe(Narration narration, {required String audioPath, required String projectId,
+    bool repeatsOnly = false,
     required String title, required TranscriptionModel model, required StageCallback onStage,
     required ProgressCallback onProgress}) async {
     _engine.begin();
     final folder = await SpeechEngine.projectDirectory(projectId);
     var wav = File('${folder.path}/audio_16k_mono.wav');
     if (!await wav.exists()) wav = await _engine.extractSound(audioPath, folder);
-    final heard = await _engine.recognize(wav, narration.speech, folder, model, onStage, onProgress);
+    final heard = repeatsOnly
+        ? await _engine.findRepeats(wav, narration.speech, folder, model, onStage, onProgress)
+        : await _engine.recognize(wav, narration.speech, folder, model, onStage, onProgress,
+            known: narration.draft ? narration.retakes : null);
     final result = narration.withRecognition(heard);
     if (result.cues.isEmpty) throw StateError('Não entendi nenhuma palavra nesse áudio.');
     if (!listEquals(result.timeline.keepRanges, narration.timeline.keepRanges)) {

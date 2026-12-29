@@ -5,6 +5,7 @@ import 'package:editor_automatico/services/caption_words.dart';
 import 'package:editor_automatico/services/edit_timeline.dart';
 import 'package:editor_automatico/services/listening.dart';
 import 'package:editor_automatico/services/retakes.dart';
+import 'package:editor_automatico/services/speech_engine.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 Duration ms(int value) => Duration(milliseconds: value);
@@ -162,6 +163,22 @@ void main() {
     expect(heard.cues[1].words.first.text, 'ele');
   });
 
+  test('com as repetições já achadas, só o texto do que ficou é escrito', () async {
+    final first = await takes.hearAll(found);
+    expect(first.retakes, hasLength(2));
+    takes.heard.clear();
+    // A última, a pessoa quis manter.
+    final known = [first.retakes.first, first.retakes.last.copyWith(removed: false, chosen: true, cues: const [])];
+    final again = await hear(takes.samples, takes.speech, const [], known: known,
+      listen: takes.listen, onPart: (_, __) {}, onProgress: (_) {});
+    expect(takes.heard, hasLength(takes.phrases.length - 2));
+    expect([for (final cue in again.cues) cue.text], [for (final cue in first.cues) cue.text]);
+    expect([for (final retake in again.retakes) retake.removed], [true, false]);
+    expect(again.retakes.last.cues.single.text, 'Foram mais ou menos');
+    expect((await hear(takes.samples, [takes.speech[1]], const [], known: [first.retakes.first],
+      listen: takes.listen, onPart: (_, __) {}, onProgress: (_) {})).cues, isEmpty);
+  });
+
   test('um pedacinho de fala vai com a frase mais perto', () {
     final recording = Recording(12000, [(1000, 3000, 'Ele caiu'), (3300, 3500, 'e'), (4500, 7000, 'levantou.')]);
     expect(splitPhrases(recording.samples, recording.speech, const []), hasLength(2));
@@ -174,6 +191,22 @@ void main() {
       for (var i = 0; i < 9; i++) (i * 5400, i * 5400 + 4800, 'Parte $i.'),
     ]);
     expect(plan(long), hasLength(2));
+  });
+
+  test('uma frase comprida no meio das curtas não gasta escutas a mais', () {
+    // Numa gravação de 10 minutos, isto dava uma escuta por frase.
+    var at = 0;
+    (int, int, String) next(int length) {
+      final phrase = (at, at + length, 'Frase.');
+      at += length + 600;
+      return phrase;
+    }
+    final phrases = [
+      for (var i = 0; i < 110; i++) next(i % 30 == 25 ? 24000 : 1500 + i % 7 * 400),
+    ];
+    final listenings = plan(Recording(at, phrases));
+    final sound = phrases.fold(0, (sum, item) => sum + item.$2 - item.$1 + 800);
+    expect(listenings.length, lessThanOrEqualTo((sound / 28500).ceil() + 1));
   });
 
   test('um som alto que o detector perdeu também é ouvido', () {
@@ -233,5 +266,12 @@ void main() {
         expect(listenings.every((listening) => listening.length <= ms(28500)), isTrue);
       }
     }
+  });
+
+  test('o aviso diz quanto falta depois da primeira parte', () {
+    expect(listeningStage(1, 15, Duration.zero),
+      'Escutando a fala, parte 1 de 15. Pode levar alguns minutos. Deixe o app aberto.');
+    expect(listeningStage(4, 15, const Duration(seconds: 45)), contains('Faltam uns 3 minutos.'));
+    expect(listeningStage(15, 15, const Duration(seconds: 210)), contains('Falta menos de 1 minuto.'));
   });
 }
