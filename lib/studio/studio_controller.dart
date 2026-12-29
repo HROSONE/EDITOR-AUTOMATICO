@@ -48,6 +48,7 @@ class StudioController extends ChangeNotifier {
   bool _canceled = false;
   bool _gone = false;
   Timer? _saveTimer;
+  Future<void> _saving = Future.value();
   int _ids = 0;
   final _waves = <String, Uint8List>{};
   final _thumbs = <String, List<ui.Image>>{};
@@ -116,15 +117,21 @@ class StudioController extends ChangeNotifier {
     _saveTimer = Timer(const Duration(milliseconds: 400), () => unawaited(_saveNow()));
   }
 
-  Future<void> _saveNow() async {
+  /// Uma gravação espera a outra, para a mais nova ser sempre a que fica.
+  Future<void> _saveNow() {
     _saveTimer?.cancel();
     _saveTimer = null;
-    try {
-      await files.save(_project);
-    } on FileSystemException {
-      // Sem espaço agora; a próxima edição tenta de novo.
-    }
+    return _saving = _saving.then((_) async {
+      try {
+        await files.save(_project);
+      } on FileSystemException {
+        // Sem espaço agora; a próxima edição tenta de novo.
+      }
+    });
   }
+
+  /// Guarda já o que mudou, antes de sair da tela ou do app.
+  Future<void> flush() => _saveTimer == null ? _saving : _saveNow();
 
   void _put(StudioProject next) {
     _project = next;

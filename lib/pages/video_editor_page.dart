@@ -1,0 +1,178 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:video_player/video_player.dart';
+
+import '../services/project_store.dart';
+import '../widgets/video_preview.dart';
+import 'automatic_transcription_page.dart';
+
+class SubtitleCue {
+  SubtitleCue({required this.start, required this.end, required this.text});
+  final Duration start;
+  final Duration end;
+  final String text;
+}
+
+/// Os projetos de vídeo feitos antes da linha do tempo continuam abrindo aqui.
+class VideoEditorPage extends StatefulWidget {
+  const VideoEditorPage({super.key, required this.project});
+  final VideoProject project;
+  @override
+  State<VideoEditorPage> createState() => _VideoEditorPageState();
+}
+
+class _VideoEditorPageState extends State<VideoEditorPage> {
+  VideoPlayerController? _controller;
+  bool _loading = true;
+  String? _error;
+  final List<SubtitleCue> _cues = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _initialize();
+  }
+
+  Future<void> _initialize() async {
+    try {
+      final controller = VideoPlayerController.file(File(widget.project.path));
+      _controller = controller;
+      await controller.initialize();
+      await controller.setLooping(false);
+      if (mounted) setState(() => _loading = false);
+    } on Object catch (error) {
+      if (mounted) setState(() { _loading = false; _error = 'Não foi possível abrir o vídeo: $error'; });
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller?.dispose();
+    super.dispose();
+  }
+
+  Future<void> _addCue() async {
+    final controller = _controller;
+    if (controller == null || !controller.value.isInitialized) return;
+    final textController = TextEditingController();
+    final start = controller.value.position;
+    final end = Duration(milliseconds: (start.inMilliseconds + 2500).clamp(0, controller.value.duration.inMilliseconds).toInt());
+    final result = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Nova legenda'),
+        content: TextField(controller: textController, autofocus: true, maxLines: 3,
+          decoration: const InputDecoration(hintText: 'Digite o texto', border: OutlineInputBorder())),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, textController.text.trim()), child: const Text('Adicionar')),
+        ],
+      ),
+    );
+    textController.dispose();
+    if (result == null || result.isEmpty || !mounted) return;
+    setState(() {
+      _cues.add(SubtitleCue(start: start, end: end, text: result));
+      _cues.sort((a, b) => a.start.compareTo(b.start));
+    });
+  }
+
+  String _srtTime(Duration value) {
+    final h = value.inHours.toString().padLeft(2, '0');
+    final m = (value.inMinutes % 60).toString().padLeft(2, '0');
+    final s = (value.inSeconds % 60).toString().padLeft(2, '0');
+    final ms = (value.inMilliseconds % 1000).toString().padLeft(3, '0');
+    return '$h:$m:$s,$ms';
+  }
+
+  Future<void> _exportSrt() async {
+    if (_cues.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Adicione pelo menos uma legenda primeiro.')));
+      return;
+    }
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      final base = widget.project.title.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+      final file = File('${dir.path}/${base}_legendas.srt');
+      final out = StringBuffer();
+      for (var i = 0; i < _cues.length; i++) {
+        final cue = _cues[i];
+        out.writeln(i + 1);
+        out.writeln('${_srtTime(cue.start)} --> ${_srtTime(cue.end)}');
+        out.writeln(cue.text);
+        out.writeln();
+      }
+      await file.writeAsString(out.toString(), flush: true);
+      await Share.shareXFiles([XFile(file.path, mimeType: 'application/x-subrip')], text: 'Legendas de ${widget.project.title}');
+    } on Object catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Falha ao exportar SRT: $error')));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = _controller;
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.project.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+        actions: [IconButton(tooltip: 'Exportar SRT', onPressed: _exportSrt, icon: const Icon(Icons.file_download_outlined))]),
+      body: SafeArea(child: ListView(padding: const EdgeInsets.all(16), children: [
+        if (controller != null && controller.value.isInitialized)
+          VideoPreview(controller: controller)
+        else
+          AspectRatio(aspectRatio: 16 / 9, child: DecoratedBox(
+            decoration: BoxDecoration(color: Colors.black, borderRadius: BorderRadius.circular(14)),
+            child: Center(child: _loading
+              ? const CircularProgressIndicator()
+              : _error != null
+                ? Padding(padding: const EdgeInsets.all(16), child: Text(_error!, textAlign: TextAlign.center))
+                : const Icon(Icons.videocam_off, size: 48)),
+          )),
+        const SizedBox(height: 18),
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton.icon(
+            onPressed: _loading || _error != null
+                ? null
+                : () => Navigator.of(context).push(MaterialPageRoute<void>(
+                    builder: (_) => AutomaticTranscriptionPage(
+                      videoPath: widget.project.path,
+                      projectId: widget.project.id,
+                      title: widget.project.title,
+                      sourceDuration: controller!.value.duration,
+                    ),
+                  )),
+            icon: const Icon(Icons.auto_awesome),
+            label: const Text('Gerar legendas automaticamente'),
+          ),
+        ),
+        const SizedBox(height: 18),
+        Row(children: [
+          Expanded(child: Text('Legendas', style: Theme.of(context).textTheme.titleLarge)),
+          FilledButton.tonalIcon(onPressed: _loading || _error != null ? null : _addCue,
+            icon: const Icon(Icons.add), label: const Text('Adicionar')),
+        ]),
+        if (_cues.isEmpty)
+          const Padding(padding: EdgeInsets.symmetric(vertical: 22),
+            child: Text('Nenhuma legenda adicionada a esta revisão. Use “Gerar legendas automaticamente” para transcrever o vídeo; a edição manual é opcional.', textAlign: TextAlign.center))
+        else
+          ..._cues.asMap().entries.map((entry) {
+            final index = entry.key;
+            final cue = entry.value;
+            return Card(child: ListTile(
+              leading: Text('${index + 1}'),
+              title: Text(cue.text),
+              subtitle: Text('${formatClock(cue.start)} – ${formatClock(cue.end)}'),
+              onTap: () => controller?.seekTo(cue.start),
+              trailing: IconButton(tooltip: 'Excluir legenda', onPressed: () => setState(() => _cues.removeAt(index)), icon: const Icon(Icons.delete_outline)),
+            ));
+          }),
+        const SizedBox(height: 16),
+        const Card(child: Padding(padding: EdgeInsets.all(14),
+          child: Text('A análise automática cria um plano de cortes e sincroniza as legendas com o vídeo final. A revisão manual é opcional.'))),
+      ])),
+    );
+  }
+}

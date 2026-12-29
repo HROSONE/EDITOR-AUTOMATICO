@@ -96,7 +96,9 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed) unawaited(_c.player.pause());
+    if (state == AppLifecycleState.resumed) return;
+    unawaited(_c.player.pause());
+    unawaited(_c.flush());
   }
 
   Future<void> _load() async {
@@ -230,6 +232,7 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
     } else if (_c.selected != null) {
       return _c.select(null);
     }
+    await _c.flush();
     if (mounted) Navigator.of(context).pop();
   }
 
@@ -237,7 +240,7 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
     fullscreenDialog: true, builder: (_) => _FullscreenStage(controller: _c)));
 
   @override
-  Widget build(BuildContext context) => PopScope(
+  Widget build(BuildContext context) => AnnotatedRegion<SystemUiOverlayStyle>(value: SystemUiOverlayStyle.light, child: PopScope(
     canPop: false,
     onPopInvokedWithResult: (popped, _) { if (!popped) unawaited(_leave()); },
     child: Scaffold(
@@ -262,7 +265,7 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
                 SizedBox(height: timeline + 96, child: _bottom(timeline)),
               ]));
             })),
-    ));
+    )));
 
   Widget _topBar() => Padding(padding: const EdgeInsets.fromLTRB(4, 4, 12, 6), child: Row(children: [
     IconButton(tooltip: 'Voltar', onPressed: _leave, icon: const Icon(Icons.arrow_back)),
