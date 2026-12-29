@@ -4,12 +4,12 @@ import '../services/caption_words.dart';
 import '../services/edit_timeline.dart';
 import '../services/gemini.dart' show Focus;
 import 'effect_list.dart';
-import 'keep_ranges.dart';
 import 'motion.dart';
 import 'studio_project.dart';
 
 /// O que “Montar tudo” pode fazer, na ordem da lista de marcar.
 enum AssemblyStep {
+  style('Seguir o meu estilo', 'A IA corta do jeito que você escreveu'),
   pauses('Cortar as pausas', 'Tira o silêncio e as respirações'),
   retakes('Tirar frases repetidas', 'Demora mais, o app escuta tudo'),
   captions('Legenda', 'Sai da sua fala, na hora certa'),
@@ -22,7 +22,10 @@ enum AssemblyStep {
   final String title;
   final String text;
 
-  static const usual = {pauses, captions, moves, joins, effects, eyes};
+  /// O que o estilo da pessoa muda.
+  static const styled = {pauses, moves, joins};
+
+  static const usual = {style, pauses, captions, moves, joins, effects, eyes};
 
   /// Marca ou desmarca [step] e o que só funciona junto com ele.
   static Set<AssemblyStep> toggle(Set<AssemblyStep> chosen, AssemblyStep step) {
@@ -56,8 +59,8 @@ List<Glimpse> glimpsesOf(StudioProject project, {int most = 160}) {
 }
 
 Duration _middleOf(MainClip clip, ClipMove move) {
-  final from = keptAt(clip.keep, move.span.start), to = keptAt(clip.keep, move.span.end);
-  return sourceAt(clip.keep, from + (to - from) * 0.5);
+  final from = clip.placeOf(move.span.start), to = clip.placeOf(move.span.end);
+  return clip.sourceOf(from + (to - from) * 0.5);
 }
 
 /// Leva o zoom de cada movimento para onde o Gemini viu o assunto.
@@ -144,7 +147,7 @@ List<PlannedSound> planSounds(StudioProject project) {
     }
     for (final move in item.clip.moves) {
       if (!move.kind.sudden) continue;
-      final at = item.start + keptAt(item.clip.keep, move.span.start) + const Duration(milliseconds: 100);
+      final at = item.start + item.clip.placeOf(move.span.start) + const Duration(milliseconds: 100);
       wanted.add((rank: 2, at: at, choices: _swishes, swish: true));
     }
   }

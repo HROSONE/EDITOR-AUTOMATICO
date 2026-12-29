@@ -17,12 +17,14 @@ import 'assembly.dart';
 import 'assembly_sheets.dart';
 import 'effect_pack.dart';
 import 'effects_panel.dart';
+import 'follow_panel.dart';
 import 'motion_panels.dart';
 import 'palette.dart';
 import '../services/gallery.dart';
 import 'studio_controller.dart';
 import 'studio_ears.dart';
 import 'studio_eyes.dart';
+import 'style_plan.dart';
 import 'studio_files.dart';
 import 'studio_panels.dart';
 import 'studio_project.dart';
@@ -75,7 +77,7 @@ class PhonePicker extends StudioPicker {
 const picturesHint = 'Não achou na galeria?';
 const filesButton = 'Abrir arquivos';
 
-enum _Panel { none, cut, caption, effects, volume, place, format, moves, joins }
+enum _Panel { none, cut, caption, effects, volume, speed, follow, place, format, moves, joins }
 
 /// O editor: a prévia em cima, a linha do tempo no meio e os botões embaixo.
 class StudioPage extends StatefulWidget {
@@ -169,10 +171,20 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
     if (text != null) _say(text);
   }
 
-  void _open(_Panel panel, {String? target}) => setState(() {
-    _panel = panel;
-    _target = target;
-  });
+  void _open(_Panel panel, {String? target}) {
+    _c.setMark(null);
+    setState(() {
+      _panel = panel;
+      _target = target;
+    });
+  }
+
+  /// A prévia tem que estar em cima do vídeo para dar para tocar em alguém nele.
+  void _follow(MainClip clip) {
+    unawaited(_c.player.pause());
+    if (_c.motionHere?.clip.id != clip.id) _c.player.seek(_c.project.startOf(clip));
+    _open(_Panel.follow, target: clip.id);
+  }
   void _close() => _open(_Panel.none);
 
   Future<T?> _choose<T>(Future<T?> Function() pick) async {
@@ -261,7 +273,12 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
     final steps = await showModalBottomSheet<Set<AssemblyStep>>(context: context, backgroundColor: Palette.surface,
       showDragHandle: true, isScrollControlled: true, builder: (_) => const AssemblySheet());
     if (steps == null || !mounted) return;
-    final listens = steps.contains(AssemblyStep.captions) || steps.contains(AssemblyStep.retakes);
+    final wants = steps.contains(AssemblyStep.style) && steps.any(AssemblyStep.styled.contains) &&
+        (await VideoStyle.load()).isNotEmpty;
+    if (!mounted || wants && !await askGemini(context, GeminiUse.style)) return;
+    final styled = wants && await _c.stylist.style != null;
+    if (!mounted) return;
+    final listens = styled || steps.contains(AssemblyStep.captions) || steps.contains(AssemblyStep.retakes);
     if (listens && !await askGemini(context, GeminiUse.sound) || !mounted) return;
     if (steps.contains(AssemblyStep.eyes) && !await askGemini(context, GeminiUse.pictures) || !mounted) return;
     _close();
@@ -343,6 +360,7 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
                   padding: const EdgeInsets.symmetric(vertical: 8),
                   child: Stack(fit: StackFit.expand, children: [
                     StudioStage(controller: _c, touchable: _c.job == null,
+                      marking: _panel == _Panel.follow ? _target : null,
                       showCaption: _panel == _Panel.caption && _c.job == null),
                     if (_said case final text?) _Said(text, offer: _offer),
                   ])))),
@@ -411,6 +429,11 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
         return item == null ? null : SliderPanel(controller: _c, title: 'Volume', value: item.volume, most: 2,
           icons: (Icons.volume_mute, Icons.volume_up), apply: item.withVolume, onClose: _close,
           help: 'Em 100% o som fica como veio. Em 0% fica mudo.');
+      case _Panel.speed:
+        return item == null ? null : SpeedPanel(controller: _c, item: item, onClose: _close);
+      case _Panel.follow:
+        return item is! MainClip ? null : FollowPanel(controller: _c, item: item, onClose: _close,
+          onFollow: () => unawaited(_tell(_c.follow())));
       case _Panel.place:
         return item is! LayerItem ? null : SliderPanel(controller: _c, title: 'Tamanho e lugar', value: item.size,
           least: 0.08, most: 2, icons: (Icons.photo_size_select_small, Icons.photo_size_select_large),
@@ -468,6 +491,10 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
         _Tool(Icons.content_cut, 'Corte automático', () => _cut(item.id), strong: true),
       if (item is LayerItem)
         _Tool(Icons.open_in_full, 'Tamanho e lugar', () => _open(_Panel.place, target: item.id)),
+      if (item is! SoundItem && media.kind == MediaKind.video)
+        _Tool(Icons.speed, 'Velocidade', () => _open(_Panel.speed, target: item.id), color: Palette.blue),
+      if (item is MainClip && media.kind == MediaKind.video)
+        _Tool(Icons.center_focus_strong, 'Seguir', () => _follow(item), color: Palette.blue),
       _Tool(Icons.vertical_split_outlined, 'Dividir', () => _split(item)),
       if (media.hasSound) volume,
       if (item is MainClip && (media.aspect / _c.project.canvas.aspectRatio - 1).abs() > 0.02)
@@ -537,9 +564,6 @@ class _Tool extends StatelessWidget {
       ]))));
 }
 
-/// 1:07
-String _clock(Duration at) => '${at.inMinutes}:${(at.inSeconds % 60).toString().padLeft(2, '0')}';
-
 class _Transport extends StatelessWidget {
   const _Transport({required this.controller, required this.onFullscreen, this.onPoint});
   final StudioController controller;
@@ -561,10 +585,10 @@ class _Transport extends StatelessWidget {
     return SizedBox(height: 46, width: double.infinity, child: Stack(alignment: Alignment.center, children: [
       Positioned(left: 16, child: ValueListenableBuilder(valueListenable: c.player.position, builder: (context, at, _) =>
         Text.rich(TextSpan(style: const TextStyle(fontSize: 12.5, fontFeatures: [FontFeature.tabularFigures()]), children: [
-          TextSpan(text: _clock(at), style: const TextStyle(fontWeight: FontWeight.w700)),
+          TextSpan(text: clockText(at), style: const TextStyle(fontWeight: FontWeight.w700)),
           // O botão do ponto precisa do lugar.
           if (onPoint == null)
-            TextSpan(text: '  /  ${_clock(c.project.duration)}', style: const TextStyle(color: Palette.muted)),
+            TextSpan(text: '  /  ${clockText(c.project.duration)}', style: const TextStyle(color: Palette.muted)),
         ])))),
       if (onPoint == null) play,
       Positioned(right: 4, child: Row(children: [
@@ -652,10 +676,10 @@ class _Controls extends StatelessWidget {
       return Row(children: [
         IconButton(tooltip: player.playing ? 'Pausar' : 'Tocar', onPressed: player.toggle,
           icon: Icon(player.playing ? Icons.pause : Icons.play_arrow)),
-        Text(_clock(player.position.value)),
+        Text(clockText(player.position.value)),
         Expanded(child: Slider(max: most, value: player.position.value.inMilliseconds.toDouble().clamp(0, most),
           onChanged: (value) => player.seek(Duration(milliseconds: value.round())))),
-        Text(_clock(player.duration)),
+        Text(clockText(player.duration)),
         IconButton(tooltip: 'Sair da tela cheia', onPressed: () => Navigator.pop(context),
           icon: const Icon(Icons.fullscreen_exit)),
       ]);

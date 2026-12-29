@@ -8,7 +8,7 @@ import 'sound_print.dart';
 /// Uma frase que foi falada de novo logo depois: a tentativa que veio antes.
 class Retake {
   const Retake({required this.range, required this.cues, required this.again,
-    required this.sure, required this.removed, this.chosen = false});
+    required this.sure, required this.removed, this.chosen = false, this.style = false});
 
   factory Retake.fromJson(Map<String, dynamic> json) => Retake(
     range: TimeRange.fromJson(json),
@@ -20,6 +20,7 @@ class Retake {
     removed: json['removed'] == true,
     // A versão 0.8.0 não anotava isto e não cortava na dúvida.
     chosen: json['chosen'] as bool? ?? (json['sure'] == true) != (json['removed'] == true),
+    style: json['style'] == true,
   );
 
   static List<Retake> listFromJson(Object? json) => [
@@ -43,15 +44,19 @@ class Retake {
   /// A pessoa tocou em Manter ou em Tirar.
   final bool chosen;
 
+  /// Não é uma repetição: saiu porque o estilo escrito pela pessoa pediu.
+  final bool style;
+
   String get text => cues.map((cue) => cue.text).join(' ');
 
   Retake copyWith({List<SubtitleCueData>? cues, bool? removed, bool? chosen}) => Retake(
     range: range, cues: cues ?? this.cues, again: again, sure: sure, removed: removed ?? this.removed,
-    chosen: chosen ?? this.chosen);
+    chosen: chosen ?? this.chosen, style: style);
 
   Map<String, Object> toJson() => {
     ...range.toJson(), 'cues': [for (final cue in cues) cue.toJson()],
     'again': again, 'sure': sure, 'removed': removed, 'chosen': chosen,
+    if (style) 'style': true,
   };
 }
 

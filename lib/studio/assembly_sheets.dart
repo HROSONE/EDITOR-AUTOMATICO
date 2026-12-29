@@ -5,6 +5,7 @@ import '../pages/settings_page.dart';
 import '../services/gemini.dart';
 import 'assembly.dart';
 import 'palette.dart';
+import 'style_plan.dart';
 
 /// O que a tesoura pergunta. Devolve verdadeiro para montar tudo e falso para só
 /// cortar.
@@ -45,7 +46,11 @@ class AssemblySheet extends StatefulWidget {
 
 class _AssemblySheetState extends State<AssemblySheet> {
   static const _saved = 'assembly_steps';
+
+  /// Quem guardou a lista antes de existir o estilo recebe ele marcado uma vez.
+  static const _knowsStyle = 'assembly_knows_style';
   static const _icons = {
+    AssemblyStep.style: (Icons.edit_note, Palette.voice),
     AssemblyStep.pauses: (Icons.content_cut, Colors.white),
     AssemblyStep.retakes: (Icons.replay, Palette.blue),
     AssemblyStep.captions: (Icons.subtitles_outlined, Palette.caption),
@@ -57,6 +62,7 @@ class _AssemblySheetState extends State<AssemblySheet> {
 
   Set<AssemblyStep>? _chosen;
   bool _hasKey = false;
+  bool _hasStyle = false;
 
   @override
   void initState() {
@@ -66,20 +72,31 @@ class _AssemblySheetState extends State<AssemblySheet> {
 
   Future<void> _load() async {
     final settings = await GeminiSettings.load();
-    final names = (await SharedPreferences.getInstance()).getStringList(_saved);
+    final prefs = await SharedPreferences.getInstance();
+    final names = prefs.getStringList(_saved);
+    final style = await VideoStyle.load();
     if (!mounted) return;
     setState(() {
       _hasKey = settings.hasKey;
+      _hasStyle = style.isNotEmpty;
       _chosen ??= names == null ? AssemblyStep.usual
-          : {for (final step in AssemblyStep.values) if (names.contains(step.name)) step};
+          : {for (final step in AssemblyStep.values) if (names.contains(step.name) || step == AssemblyStep.style && !(prefs.getBool(_knowsStyle) ?? false)) step};
     });
   }
 
+  /// O que falta para o app poder fazer [step], ou nulo.
+  String? _missing(AssemblyStep step) => switch (step) {
+    AssemblyStep.style when !_hasStyle => 'Toque para escrever como são os seus vídeos',
+    AssemblyStep.style || AssemblyStep.eyes when !_hasKey => 'Toque para pôr a sua chave do Gemini',
+    _ => null,
+  };
+
   Future<void> _tap(AssemblyStep step) async {
-    if (step == AssemblyStep.eyes && !_hasKey) {
+    if (_missing(step) != null) {
       await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const SettingsPage()));
       final hasKey = (await GeminiSettings.load()).hasKey;
-      if (mounted) setState(() => _hasKey = hasKey);
+      final style = await VideoStyle.load();
+      if (mounted) setState(() { _hasKey = hasKey; _hasStyle = style.isNotEmpty; });
       return;
     }
     setState(() => _chosen = AssemblyStep.toggle(_chosen!, step));
@@ -87,16 +104,19 @@ class _AssemblySheetState extends State<AssemblySheet> {
 
   Future<void> _go() async {
     final navigator = Navigator.of(context);
-    await (await SharedPreferences.getInstance()).setStringList(_saved, [for (final step in _chosen!) step.name]);
-    navigator.pop(_hasKey ? _chosen : ({..._chosen!}..remove(AssemblyStep.eyes)));
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_saved, [for (final step in _chosen!) step.name]);
+    await prefs.setBool(_knowsStyle, true);
+    navigator.pop({for (final step in _chosen!) if (_missing(step) == null) step});
   }
 
   @override
   Widget build(BuildContext context) {
     final chosen = _chosen;
     if (chosen == null) return const SizedBox(height: 320, child: Center(child: CircularProgressIndicator()));
-    bool on(AssemblyStep step) => chosen.contains(step) && (step != AssemblyStep.eyes || _hasKey);
-    final any = AssemblyStep.values.any(on);
+    bool on(AssemblyStep step) => chosen.contains(step) && _missing(step) == null;
+    // O estilo só diz como fazer o que estiver marcado.
+    final any = AssemblyStep.values.any((step) => step != AssemblyStep.style && on(step));
     return SafeArea(child: ConstrainedBox(constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.86),
       child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         const Padding(padding: EdgeInsets.fromLTRB(20, 0, 20, 10), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -114,7 +134,7 @@ class _AssemblySheetState extends State<AssemblySheet> {
                 Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text(step.title, style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600,
                     color: on(step) ? null : Palette.muted)),
-                  Text(step == AssemblyStep.eyes && !_hasKey ? 'Toque para pôr a sua chave do Gemini' : step.text,
+                  Text(_missing(step) ?? step.text,
                     style: const TextStyle(fontSize: 12.5, color: Palette.muted)),
                 ])),
                 // Quem recebe o toque é a linha inteira.

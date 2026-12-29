@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../services/app_updater.dart';
 import '../services/gemini.dart';
 import '../studio/palette.dart';
+import '../studio/style_plan.dart';
 import '../widgets/backup_card.dart';
 
 /// Os ajustes do app: a chave do Gemini de cada pessoa e o que ele pode receber.
@@ -17,6 +18,7 @@ class SettingsPage extends StatefulWidget {
 
 class _SettingsPageState extends State<SettingsPage> {
   final _text = TextEditingController();
+  final _style = TextEditingController();
   GeminiSettings? _settings;
   bool _checking = false;
   String? _problem;
@@ -24,14 +26,19 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   void initState() {
     super.initState();
-    GeminiSettings.load().then((settings) {
-      if (mounted) setState(() => _settings = settings);
-    });
+    _load();
+  }
+
+  Future<void> _load() async {
+    final settings = await GeminiSettings.load();
+    final style = await VideoStyle.load();
+    if (mounted) setState(() { _settings = settings; _style.text = style; });
   }
 
   @override
   void dispose() {
     _text.dispose();
+    _style.dispose();
     super.dispose();
   }
 
@@ -114,6 +121,8 @@ class _SettingsPageState extends State<SettingsPage> {
                 onChanged: (value) => _keep(settings.copyWith(sound: value))),
               _Choice(title: 'Enxergar o vídeo', text: 'Fotos do vídeo vão para o Google', value: settings.pictures ?? false,
                 onChanged: (value) => _keep(settings.copyWith(pictures: value))),
+              _Choice(title: 'Seguir o meu estilo', text: 'O seu texto e a fala por escrito vão para o Google', value: settings.style ?? false,
+                onChanged: (value) => _keep(settings.copyWith(style: value))),
             ] else ...[
               TextField(controller: _text, enabled: !_checking, obscureText: true, enableSuggestions: false, autocorrect: false,
                 decoration: InputDecoration(hintText: 'Cole a sua chave aqui', filled: true, fillColor: Palette.background,
@@ -135,11 +144,36 @@ class _SettingsPageState extends State<SettingsPage> {
               child: Text(problem, style: TextStyle(color: Theme.of(context).colorScheme.error)))),
           ]),
           const SizedBox(height: 14),
+          _Card(children: [
+            Row(children: [
+              Container(width: 40, height: 40, decoration: BoxDecoration(color: Palette.voice, borderRadius: BorderRadius.circular(12)),
+                child: const Icon(Icons.edit_note, color: Palette.navy, size: 24)),
+              const SizedBox(width: 12),
+              Expanded(child: Semantics(container: true, header: true,
+                child: const Text('Meu estilo de vídeo', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)))),
+            ]),
+            const SizedBox(height: 14),
+            const Text('Escreva como são os seus vídeos. No “Montar tudo”, a IA segue o seu texto para saber onde cortar e onde '
+                'pôr zoom e transição.', style: TextStyle(height: 1.4)),
+            const SizedBox(height: 14),
+            TextField(controller: _style, minLines: 6, maxLines: 12, maxLength: VideoStyle.longest,
+              textCapitalization: TextCapitalization.sentences, onChanged: VideoStyle.save,
+              decoration: InputDecoration(filled: true, fillColor: Palette.background, counterText: '', hintMaxLines: 8,
+                hintText: 'Exemplo: meus vídeos são de curiosidades, rápidos e animados. Corte as pausas e as partes em que eu '
+                    'enrolo. Deixe um suspense antes da resposta. Dê zoom rápido nas palavras fortes e use só clarão nas trocas.',
+                hintStyle: const TextStyle(color: Palette.muted, height: 1.4),
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(14)))),
+            const SizedBox(height: 8),
+            Text(settings.hasKey ? 'Fica salvo sozinho, só neste celular.'
+                : 'Fica salvo sozinho, só neste celular. Para a IA usar, ponha a sua chave do Gemini aqui em cima.',
+              style: const TextStyle(fontSize: 12.5, color: Palette.muted)),
+          ]),
+          const SizedBox(height: 14),
           const _Card(children: [
-            _Fact(Icons.lock_outline, 'A chave fica só neste celular.'),
+            _Fact(Icons.lock_outline, 'A chave e o seu estilo ficam só neste celular.'),
             SizedBox(height: 14),
-            _Fact(Icons.cloud_upload_outlined, 'Quando você usar, o som da fala ou fotos do vídeo vão para o Google. '
-                'O app avisa antes da primeira vez. Na chave grátis, o Google pode usar o que recebe para melhorar os produtos dele.'),
+            _Fact(Icons.cloud_upload_outlined, 'Quando você usar, vão para o Google o som da fala, fotos do vídeo, ou o texto do seu estilo com a fala por escrito. '
+                'O app avisa antes da primeira vez de cada um. Na chave grátis, o Google pode usar o que recebe para melhorar os produtos dele.'),
             SizedBox(height: 14),
             _Fact(Icons.check_circle_outline, 'Sem chave, todo o resto funciona igual.'),
           ]),

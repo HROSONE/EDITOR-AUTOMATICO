@@ -62,7 +62,7 @@ void main() {
   });
 
   test('os pontos marcados levam a imagem de um até o outro', () {
-    final motion = ClipMotion(MainClip(id: 'a', media: 'm', keep: [range(0, 1000), range(2000, 3000)], points: [
+    final motion = ClipMotion(aspect: 9 / 16, MainClip(id: 'a', media: 'm', keep: [range(0, 1000), range(2000, 3000)], points: [
       Keyframe(ms(500), Pose.still), Keyframe(ms(1500), const Pose(zoom: 9)), Keyframe(ms(2500), const Pose(zoom: 2))]), tall: tall);
     // O ponto que caiu num pedaço cortado não conta.
     expect(motion.points.map((point) => point.at), [ms(500), ms(1500)]);

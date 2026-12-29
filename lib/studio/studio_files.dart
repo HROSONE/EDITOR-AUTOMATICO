@@ -183,6 +183,35 @@ class StudioFiles {
   }
 
   /// O som do vídeo inteiro, igual na prévia e no vídeo pronto.
-  Future<void> mix(StudioProject project, String output) =>
-      mixSound(planSound(project, wavOf), project.duration, output);
+  Future<void> mix(StudioProject project, String output) async {
+    await _stretch(project);
+    await mixSound(planSound(project, wavOf), project.duration, output);
+  }
+
+  Future<void> _stretching = Future.value();
+
+  /// Faz os sons que mudaram de velocidade e apaga os que ninguém usa mais.
+  Future<void> _stretch(StudioProject project) {
+    final work = _stretching.then((_) async {
+      final home = Directory('${folder.path}/$stretchFolder');
+      final wanted = stretchesOf(project, wavOf);
+      if (await home.exists()) {
+        final paths = {for (final stretch in wanted) stretch.path};
+        await for (final old in home.list()) {
+          if (!paths.contains(old.path)) await old.delete();
+        }
+      } else if (wanted.isEmpty) {
+        return;
+      }
+      await home.create(recursive: true);
+      for (final stretch in wanted) {
+        if (await File(stretch.path).exists()) continue;
+        final making = '${stretch.path}.fazendo';
+        await tools.ffmpeg(stretch.arguments(making));
+        await File(making).rename(stretch.path);
+      }
+    });
+    _stretching = work.then((_) {}, onError: (_) {});
+    return work;
+  }
 }

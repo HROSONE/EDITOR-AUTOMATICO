@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -13,12 +14,15 @@ import '../services/device_bridge.dart';
 import '../services/edit_timeline.dart';
 import '../services/gemini.dart' show GeminiProblem;
 import '../services/narration_service.dart';
+import '../services/retakes.dart';
 import '../services/speech_engine.dart';
 import '../services/transcription_models.dart';
 import 'assembly.dart';
 import 'auto_motion.dart';
 import 'effect_list.dart';
 import 'effect_pack.dart';
+import 'follow.dart';
+import 'follow_search.dart';
 import 'keep_ranges.dart';
 import 'media_tools.dart';
 import 'motion.dart';
@@ -28,19 +32,25 @@ import 'studio_files.dart';
 import 'studio_player.dart';
 import 'studio_project.dart';
 import 'studio_render.dart';
+import 'style_plan.dart';
+
+/// 1:07
+String clockText(Duration at) => '${at.inMinutes}:${(at.inSeconds % 60).toString().padLeft(2, '0')}';
 
 /// Um trabalho demorado, com o andamento.
 typedef StudioJob = ({String title, String stage, double? progress});
 
 /// As edições do projeto aberto: guarda, desfaz e refaz.
 class StudioController extends ChangeNotifier {
-  StudioController(this.files, TickerProvider ticker, {StudioEars? ears, StudioEyes? eyes})
-    : player = StudioPlayer(files, ticker), ears = ears ?? PhoneEars(files), eyes = eyes ?? GeminiEyes();
+  StudioController(this.files, TickerProvider ticker, {StudioEars? ears, StudioEyes? eyes, StudioStylist? stylist})
+    : player = StudioPlayer(files, ticker), ears = ears ?? PhoneEars(files), eyes = eyes ?? GeminiEyes(),
+      stylist = stylist ?? GeminiStylist();
 
   final StudioFiles files;
   final StudioPlayer player;
   final StudioEars ears;
   final StudioEyes eyes;
+  final StudioStylist stylist;
 
   static const _photoTime = Duration(seconds: 3);
   static const longestPhoto = Duration(minutes: 5);
@@ -195,7 +205,8 @@ class StudioController extends ChangeNotifier {
     _put(next.copyWith(
       media: {..._project.media, ...next.media},
       heard: {
-        ..._project.heard,
+        // O que o estilo da pessoa tirou volta junto.
+        for (final entry in _project.heard.entries) entry.key: entry.value.withoutStyle(),
         for (final entry in next.heard.entries)
           if (_project.heard[entry.key]?.retakes == null || entry.value.retakes != null) entry.key: entry.value,
       }));
@@ -331,14 +342,14 @@ class StudioController extends ChangeNotifier {
     final item = _project.find(id);
     if (item == null) return false;
     final start = _project.startOf(item);
-    final halves = splitKeep(item.keep, position - start);
+    final halves = item.splitAt(position - start);
     if (halves == null) return false;
     final second = item.withKeep(halves.$2).withId(_newId());
     final first = item.withKeep(halves.$1);
     edit(_project.replacing(id, [
       // A transição continua na ponta, que ficou com a segunda metade.
       first is MainClip ? first.withJoin(null) : first,
-      if (second is FloatingItem) second.withStart(start + keptDuration(halves.$1)) else second]));
+      if (second is FloatingItem) second.withStart(start + first.duration) else second]));
     select(second.id);
     return true;
   }
@@ -352,6 +363,24 @@ class StudioController extends ChangeNotifier {
   }
 
   void change(StudioItem item) => edit(_project.replacing(item.id, [item]));
+
+  /// Muda a velocidade de um vídeo. A prévia continua na mesma cena.
+  void setSpeed(String id, double speed, {bool dragging = false}) {
+    final item = _project.find(id);
+    if (item == null) return;
+    final from = _project.startOf(item);
+    final here = position >= from && position <= from + item.duration ? item.sourceOf(position - from) : null;
+    // Curto demais, o vídeo sumiria.
+    final most = max(1.0, keptDuration(item.keep).inMicroseconds / shortestPiece.inMicroseconds);
+    final next = item.withSpeed(min(speed.clamp(slowest, fastest), most));
+    if (next.speed == item.speed) return;
+    if (dragging) {
+      drag(grab().replacing(id, [next]));
+    } else {
+      edit(_project.replacing(id, [next]));
+    }
+    if (here != null) player.seek(_project.startOf(next) + next.placeOf(here));
+  }
 
   // ---- Movimento da imagem
 
@@ -405,7 +434,7 @@ class StudioController extends ChangeNotifier {
       return false;
     }
     final at = placeIn(item);
-    change(item.copyWith(points: [...item.points, Keyframe(sourceAt(item.keep, at), motion.markedAt(at))]));
+    change(item.copyWith(points: [...item.points, Keyframe(item.sourceOf(at), motion.markedAt(at))]));
     return true;
   }
 
@@ -421,7 +450,7 @@ class StudioController extends ChangeNotifier {
     if (near != null) {
       points[near.index] = Keyframe(points[near.index].at, pose);
     } else {
-      points.add(Keyframe(sourceAt(item.keep, at), pose));
+      points.add(Keyframe(item.sourceOf(at), pose));
     }
     drag(before.replacing(item.id, [item.copyWith(points: points)]));
   }
@@ -449,7 +478,85 @@ class StudioController extends ChangeNotifier {
     if (kind == null) return;
     final span = freeSpan(motion, placeIn(clip));
     change(clip.copyWith(moves: [...clip.moves,
-      ClipMove(kind: kind, span: TimeRange(sourceAt(clip.keep, span.start), sourceBefore(clip.keep, span.end)))]));
+      ClipMove(kind: kind, span: TimeRange(clip.sourceOf(span.start), clip.sourceUntil(span.end)))]));
+  }
+
+  // ---- Seguir um personagem
+
+  FollowMark? _mark;
+  FollowSearch? _seeking;
+
+  /// O círculo em cima de quem a pessoa quer seguir. Só vale na hora em que foi posto.
+  FollowMark? get mark {
+    final mark = _mark;
+    final motion = motionHere;
+    if (mark == null || motion == null || motion.clip.id != mark.clip) return null;
+    return (motion.clip.sourceOf(placeIn(motion.clip)) - mark.source).inMilliseconds.abs() <= 60 ? mark : null;
+  }
+
+  void setMark(FollowMark? mark) {
+    if (identical(mark, _mark)) return;
+    _mark = mark;
+    _tell();
+  }
+
+  /// Segue quem está dentro do círculo, daqui até o fim do vídeo. Até onde deu
+  /// certo o painel mostra; aqui só volta o que deu errado.
+  Future<String?> follow() async {
+    final mark = this.mark;
+    final clip = mark == null ? null : _project.find(mark.clip);
+    if (mark == null || clip is! MainClip) return 'Toque no vídeo, em cima de quem você quer seguir.';
+    final motion = motionOfClip(clip.id)!;
+    final media = _project.mediaOf(clip);
+    // Num vídeo deitado numa tela em pé, encher a tela já é bem perto.
+    final cover = max(1 / motion.fitted.width, motion.tall / motion.fitted.height);
+    final zoom = clip.follows.lastOrNull?.zoom ?? (cover > 1.2 ? Follow.leastZoom : 1.5);
+    Follow? found;
+    final problem = await _work('Seguindo o personagem', (stage, progress) async {
+      stage('Fica tudo no celular.');
+      final search = _seeking = FollowSearch(files, media, mark, clip.keep.last.end);
+      try {
+        found = await search.run(zoom: zoom, onProgress: progress);
+      } finally {
+        _seeking = null;
+      }
+    });
+    if (problem != null || _gone) return problem;
+    final next = found;
+    final now = _project.find(clip.id);
+    if (now is! MainClip) return null;
+    if (next == null) return 'Não consegui seguir. Ponha o círculo em cima do rosto, ou de algo bem diferente do fundo.';
+    _mark = null;
+    edit(_project.replacing(now.id, [now.copyWith(follows: withFollow(now.follows, next))]));
+    if (next.stop == null) {
+      // Já com a imagem perto dele, para dar para ver e ajustar a aproximação.
+      final settled = now.placeOf(next.span.start) + ClipMotion.settling;
+      player.seek(_project.startOf(now) + (settled < now.duration ? settled : now.placeOf(next.span.start)));
+      return null;
+    }
+    // Para bem onde acabou, pronto para marcar de novo.
+    player.seek(_project.startOf(now) + now.placeOf(next.span.end));
+    return null;
+  }
+
+  /// O quanto a imagem fica perto de quem ela segue.
+  void setFollowZoom(String id, double zoom, {bool dragging = false}) {
+    final item = _project.find(id);
+    if (item is! MainClip) return;
+    // Fora do trecho em que segue, mexer na aproximação não mostraria nada.
+    final motion = motionOfClip(id);
+    final first = motion?.follows.firstOrNull;
+    if (motion != null && first != null && motion.followAt(placeIn(item)) == null) {
+      final settled = first.from + ClipMotion.settling;
+      player.seek(_project.startOf(item) + (settled < first.to ? settled : first.from));
+    }
+    final next = item.copyWith(follows: [for (final follow in item.follows) follow.withZoom(zoom)]);
+    dragging ? drag(grab().replacing(id, [next])) : edit(_project.replacing(id, [next]));
+  }
+
+  void stopFollowing(String id) {
+    final item = _project.find(id);
+    if (item is MainClip && item.follows.isNotEmpty) change(item.copyWith(follows: const []));
   }
 
   bool get hasMoves => _project.clips.any((clip) => clip.moves.isNotEmpty);
@@ -556,7 +663,7 @@ class StudioController extends ChangeNotifier {
     final start = _project.startOf(item);
     final result = <TimeRange>[];
     void add(Duration from, Duration to) {
-      final begin = start + keptAt(item.keep, from), end = start + keptAt(item.keep, to);
+      final begin = start + item.placeOf(from), end = start + item.placeOf(to);
       if (end - begin >= const Duration(milliseconds: 40)) result.add(TimeRange(begin, end));
     }
     var at = item.keep.first.start;
@@ -579,10 +686,25 @@ class StudioController extends ChangeNotifier {
     for (final item in <StudioItem>[...project.clips, ...project.sounds]) {
       final plan = next.heard[item.media];
       if (plan == null || plan.speech.isEmpty || !which(item)) continue;
-      final keep = keepInside(plan.timeline.keepRanges, spanOf(item.keep));
+      final keep = keepInside(plan.timeline.keepRanges, _reachOf(project, item));
       if (keep.isNotEmpty && !listEquals(keep, item.keep)) next = next.replacing(item.id, [item.withKeep(keep)]);
     }
     return next;
+  }
+
+  /// Até onde o item pode voltar. A ponta que o corte automático tirou volta; a que a
+  /// pessoa puxou, não.
+  TimeRange _reachOf(StudioProject project, StudioItem item) {
+    final span = spanOf(item.keep), plan = project.heard[item.media]?.timeline;
+    if (plan == null || plan.keepRanges.isEmpty) return span;
+    return TimeRange(span.start == plan.keepRanges.first.start ? Duration.zero : span.start,
+      span.end == plan.keepRanges.last.end ? plan.sourceDuration : span.end);
+  }
+
+  /// O ritmo dos cortes destes itens, que o estilo da pessoa pode ter mudado.
+  CutPace paceOf(List<StudioItem> items) {
+    final paces = {for (final item in items) if (isCut(item)) _project.heard[item.media]!.pace};
+    return paces.length == 1 ? paces.single : pace;
   }
 
   /// Tira as pausas. Devolve o que dizer à pessoa.
@@ -625,7 +747,7 @@ class StudioController extends ChangeNotifier {
   void uncut(List<StudioItem> items) {
     var next = _project;
     for (final item in items) {
-      next = next.replacing(item.id, [item.withKeep([spanOf(item.keep)])]);
+      next = next.replacing(item.id, [item.withKeep([_reachOf(_project, item)])]);
     }
     edit(next.copyWith(heard: {
       ...next.heard,
@@ -693,7 +815,7 @@ class StudioController extends ChangeNotifier {
       await _free();
       final heard = {for (final entry in merge().entries) entry.key: entry.value.withAllRetakes(removed: true)};
       if (heard.values.every((item) => item.speech.isEmpty)) throw StateError('Não encontrei nenhuma fala aí.');
-      found = heard.values.fold(0, (total, item) => total + (item.retakes?.length ?? 0));
+      found = heard.values.fold(0, (total, item) => total + (item.retakes ?? const []).where((retake) => !retake.style).length);
       // Um pedaço que nasceu de uma divisão enquanto isso também entra.
       edit(_applying(_project, heard, (item) => medias.contains(item.media) && !others.contains(item.id)));
     });
@@ -741,10 +863,13 @@ class StudioController extends ChangeNotifier {
     try {
       final problem = await _work('Montando o vídeo', back: true, (stage, progress) async {
         final speakers = {for (final item in _project.speakers) item.media};
-        final listens = steps.contains(AssemblyStep.captions) || steps.contains(AssemblyStep.retakes);
+        final style = steps.contains(AssemblyStep.style) && steps.any(AssemblyStep.styled.contains) ? await stylist.style : null;
+        // Para seguir o estilo, a IA precisa saber tudo o que foi falado.
+        final reads = steps.contains(AssemblyStep.captions) || style != null;
+        final listens = reads || steps.contains(AssemblyStep.retakes);
         Map<String, Narration> Function() merge = () => const {};
         if (listens) {
-          merge = await _hearAll(speakers, stage, progress, repeatsOnly: !steps.contains(AssemblyStep.captions));
+          merge = await _hearAll(speakers, stage, progress, repeatsOnly: !reads);
         } else {
           for (final media in speakers) {
             await _speechOf(_project.media[media]!, stage, progress);
@@ -752,7 +877,7 @@ class StudioController extends ChangeNotifier {
         }
         await _free();
         final done = await _work('Montando o vídeo',
-          (stage, progress) => _assemble(steps, effects, speakers, merge(), notes, stage, progress));
+          (stage, progress) => _assemble(steps, effects, speakers, merge(), style, notes, stage, progress));
         if (_front.canceled) throw const CanceledWork();
         if (done != null) throw StateError(done);
       });
@@ -764,19 +889,36 @@ class StudioController extends ChangeNotifier {
   }
 
   Future<void> _assemble(Set<AssemblyStep> steps, EffectPack effects, Set<String> speakers, Map<String, Narration> heard,
-    List<String> notes, StageCallback stage, ProgressCallback progress) async {
+    String? style, List<String> notes, StageCallback stage, ProgressCallback progress) async {
     void check() {
       if (_gone || _front.canceled) throw const CanceledWork();
     }
     stage('Cortando a fala…');
     final again = steps.contains(AssemblyStep.retakes);
-    final plans = {
+    final cuts = steps.contains(AssemblyStep.pauses);
+    // Montar de novo começa sem o que o estilo tirou da outra vez.
+    final before = {for (final media in speakers) media: [
+      for (final retake in _project.heard[media]?.retakes ?? const <Retake>[]) if (retake.style) retake]};
+    if (cuts) heard = {for (final entry in heard.entries) entry.key: entry.value.withoutStyle()};
+    var plans = {
       for (final media in speakers)
         if (heard[media] ?? _project.heard[media] case final plan?)
           // Sem pedir para tirar as repetidas, vale o que ela já tinha escolhido.
           media: (again || _project.heard[media]?.retakes == null ? plan.withAllRetakes(removed: again) : plan).withPace(pace),
     };
-    var next = _applying(_project, plans, (item) => steps.contains(AssemblyStep.pauses) && speakers.contains(item.media));
+    final script = StyleScript.of(_project.copyWith(heard: {..._project.heard, ...plans}));
+    final plan = style == null ? null : await _planned(style, script, notes, stage);
+    check();
+    if (plan != null && cuts && script.words.isNotEmpty) {
+      if (plan.gone.length == script.words.length) {
+        notes.add('Pelo seu estilo, nada da fala ficaria, então cortei só as pausas.');
+      } else {
+        plans = await cutByStyle(plans, script, plan, before, (media) => files.wavOf(_project.media[media]!));
+        check();
+      }
+    }
+    var next = _applying(_project, plans, (item) => cuts && speakers.contains(item.media));
+    if (cuts) next = _withoutEmptied(next, plans);
     if (speakers.isNotEmpty && plans.values.every((item) => item.speech.isEmpty) &&
         steps.any((step) => step.index <= AssemblyStep.captions.index)) {
       notes.add('Não achei fala, então ficou sem corte e sem legenda.');
@@ -785,7 +927,10 @@ class StudioController extends ChangeNotifier {
     }
     if (_notice case final notice?) notes.add(notice);
 
-    if (steps.contains(AssemblyStep.moves)) next = withAutoMoves(next);
+    if (steps.contains(AssemblyStep.moves)) {
+      next = plan == null ? withAutoMoves(next)
+          : withAutoMoves(next, pace: plan.motion, kinds: plan.moves, highlights: highlightsOf(next, script, plan));
+    }
     if (steps.contains(AssemblyStep.moves) && steps.contains(AssemblyStep.eyes) && await eyes.open) {
       check();
       final glimpses = glimpsesOf(next);
@@ -810,7 +955,7 @@ class StudioController extends ChangeNotifier {
       }
       check();
     }
-    if (steps.contains(AssemblyStep.joins)) next = withAutoJoins(next);
+    if (steps.contains(AssemblyStep.joins)) next = plan == null ? withAutoJoins(next) : withAutoJoins(next, kinds: plan.joins);
     if (steps.contains(AssemblyStep.effects)) {
       stage('Colocando os efeitos sonoros…');
       final sounds = planSounds(next);
@@ -833,7 +978,40 @@ class StudioController extends ChangeNotifier {
       }
     }
     check();
+    if (plan != null) {
+      final gone = plans.values.expand((item) => item.retakes ?? const <Retake>[])
+          .where((retake) => retake.style && retake.removed).length;
+      notes.insert(0, switch (gone) {
+        0 => 'Segui o seu estilo.',
+        1 => 'Segui o seu estilo e tirei 1 trecho da fala.',
+        _ => 'Segui o seu estilo e tirei $gone trechos da fala.',
+      });
+    }
     edit(next);
+  }
+
+  /// O plano pelo estilo da pessoa, ou nulo para montar do jeito de sempre.
+  Future<StylePlan?> _planned(String style, StyleScript script, List<String> notes, StageCallback stage) async {
+    stage('A IA está planejando do seu jeito…');
+    try {
+      return await stylist.plan(style, script);
+    } on Object catch (problem) {
+      if (_gone || _front.canceled) throw const CanceledWork();
+      notes.add('${problem is GeminiProblem ? problem.message : 'Não consegui seguir o seu estilo.'} Montei do jeito de sempre.');
+      return null;
+    }
+  }
+
+  /// Sem os itens em que o estilo da pessoa não deixou nenhuma fala.
+  StudioProject _withoutEmptied(StudioProject project, Map<String, Narration> plans) {
+    var next = project;
+    for (final item in project.speakers) {
+      final plan = plans[item.media];
+      if (plan == null || !(plan.retakes ?? const []).any((retake) => retake.style && retake.removed)) continue;
+      if (keepInside(plan.timeline.keepRanges, spanOf(item.keep)).isNotEmpty) continue;
+      if (item is SoundItem || next.clips.length > 1) next = next.replacing(item.id, const []);
+    }
+    return next;
   }
 
   Future<void> setModel(TranscriptionModel value) async {
@@ -893,6 +1071,8 @@ class StudioController extends ChangeNotifier {
     // Se há uma busca em andamento, quem escuta está com ela.
     if (search == null || _assembling) ears.cancel();
     eyes.cancel();
+    stylist.cancel();
+    _seeking?.cancel();
     files.tools.cancel();
     _stop(_front);
     if (_assembling) _stop(_back);

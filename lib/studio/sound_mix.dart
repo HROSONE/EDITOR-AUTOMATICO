@@ -31,16 +31,71 @@ class SoundPiece {
 
 int _samples(Duration value) => (value.inMicroseconds * soundRate / Duration.microsecondsPerSecond).round();
 
+/// O som de um arquivo já na velocidade do vídeo, com a voz no tom de sempre. Ele
+/// é feito em blocos de meio minuto, para puxar uma borda não refazer nada.
+class Stretch {
+  const Stretch._(this.source, this.path, this.speed, this.from, this.to);
+
+  factory Stretch.of(StudioItem item, String wav) {
+    final from = item.keep.first.start.inSeconds ~/ _block * _block;
+    final to = (item.keep.last.end.inMilliseconds / (_block * 1000)).ceil() * _block;
+    final file = File(wav);
+    final name = file.uri.pathSegments.last.replaceAll('.wav', '');
+    return Stretch._(wav, '${file.parent.parent.path}/$stretchFolder/$name-${(item.speed * 1000).round()}-$from-$to.wav',
+      item.speed, from, to);
+  }
+
+  static const _block = 30;
+  final String source;
+  final String path;
+  final double speed;
+
+  /// Em segundos do arquivo de origem.
+  final int from;
+  final int to;
+
+  Duration get start => Duration(seconds: from) * (1 / speed);
+
+  /// O FFmpeg estica de uma vez só até o dobro ou a metade.
+  List<double> get _steps => speed > 2 || speed < 0.5 ? [sqrt(speed), sqrt(speed)] : [speed];
+
+  /// Esticado, o som sai um pouquinho adiantado. Isto põe ele no lugar.
+  int get _delay {
+    var late = 0.0;
+    for (final step in _steps) {
+      late = (late + 21) / step;
+    }
+    return late.round();
+  }
+
+  List<String> arguments(String output) => [
+    '-ss', '$from', '-t', '${to - from}', '-i', source,
+    '-af', [for (final step in _steps) 'atempo=${step.toStringAsFixed(6)}', 'adelay=$_delay:all=1'].join(','),
+    '-ac', '2', '-ar', '$soundRate', '-c:a', 'pcm_s16le', '-fflags', '+bitexact', '-f', 'wav', output,
+  ];
+}
+
+const stretchFolder = 'ritmo';
+
+/// Os sons esticados de que o projeto precisa.
+List<Stretch> stretchesOf(StudioProject project, String Function(StudioMedia media) wavOf) => {
+  for (final item in <StudioItem>[...project.clips, ...project.layers])
+    if (item.speed != 1 && item.volume > 0 && project.mediaOf(item).hasSound)
+      if (Stretch.of(item, wavOf(project.mediaOf(item))) case final stretch) stretch.path: stretch,
+}.values.toList();
+
 /// Os sons do projeto, na ordem em que tocam.
 List<SoundPiece> planSound(StudioProject project, String Function(StudioMedia media) wavOf) {
   final pieces = <SoundPiece>[];
   void add(StudioItem item, Duration start) {
     final media = project.mediaOf(item);
     if (!media.hasSound || item.volume <= 0) return;
-    final path = wavOf(media);
+    final stretch = item.speed == 1 ? null : Stretch.of(item, wavOf(media));
+    final path = stretch?.path ?? wavOf(media);
+    final zero = stretch?.start ?? Duration.zero;
     var at = start;
-    for (final TimeRange range in item.keep) {
-      final from = _samples(range.start);
+    for (final TimeRange range in item.shown) {
+      final from = _samples(range.start - zero);
       final begins = _samples(at);
       at += range.duration;
       final length = _samples(at) - begins;
