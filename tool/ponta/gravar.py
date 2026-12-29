@@ -127,13 +127,13 @@ raw = f'/data/data/{app}/files/gravacao/voz.pcm'
 def size(): return int(sh(f'stat -c %s {raw}').strip() or 0) if 'No such' not in sh(f'ls {raw} 2>&1') else 0
 allow = r"While using the app|Only this time"
 # Pela tela inicial, com a permissão negada primeiro.
-tap('Criar áudio.*'); tap('Gravar agora.*'); wait('Gravar$'); photo('0-pronto'); tap('Gravar$')
+tap('Só áudio.*'); tap('Gravar agora.*'); wait('Gravar$'); photo('0-pronto'); tap('Gravar$')
 wait(allow, 20); photo('1-permissao'); tap("Don.t allow"); wait('.*precisa do microfone.*', 15); photo('2-negada'); ok('negada avisa')
 tap('Gravar$'); tap(allow, 20); wait('Gravando', 15); time.sleep(4); photo('3-gravando'); print(shown())
 tap('Pausar$'); time.sleep(2); a = size(); time.sleep(3); assert a > 88200 and size() == a, a; ok(f'pausou com {a/88200:.1f} s'); photo('4-pausado')
 tap('Continuar$'); time.sleep(4)
 sh('input keyevent 3'); time.sleep(3); b = size(); time.sleep(3); assert b > a and size() == b, (a, b); ok('sair do app pausa')
-launch(); tap('Criar áudio.*'); tap('Gravar agora.*'); wait('Achei uma gravação.*', 15); photo('5-voltou'); ok('fechou e a gravação ficou')
+launch(); tap('Só áudio.*'); tap('Gravar agora.*'); wait('Achei uma gravação.*', 15); photo('5-voltou'); ok('fechou e a gravação ficou')
 tap('Continuar$'); time.sleep(3); tap('Pronto$'); wait('Gravação pronta', 40, err); time.sleep(3); photo('6-ouvir'); c = size(); assert c > b
 tap('Ouvir$'); time.sleep(2); tap('Usar esta gravação'); time.sleep(8); photo('7-projeto'); print(shown())
 f = sh(f"find /data/data/{app} -path '*audios*' -name '*.m4a'").strip(); print(f); assert f; adb('pull', f, f'{d}/voz.m4a')

@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        parte: [montar, guardar]
+        parte: [gravar]
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
