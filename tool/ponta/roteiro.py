@@ -127,6 +127,8 @@ def hold(p):
     if not r: fail(f'não achei para segurar: {p}')
     b = r[1]; x, y = (b[0]+b[2])//2, (b[1]+b[3])//2; sh(f'input swipe {x} {y} {x} {y} 1200'); time.sleep(1.5)
 def panel_done(): tap('Pronto$'); time.sleep(1)
+def loose():
+    if find('Dividir$'): back()
 def frame(path, at, w, h):
     r = subprocess.run(['ffmpeg', '-v', 'error', '-ss', f'{at:.3f}', '-i', path, '-frames:v', '1', '-vf', f'scale={w}:{h}', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], capture_output=True)
     assert len(r.stdout) == w * h * 3, r.stderr
@@ -168,13 +170,13 @@ def novo():
     wait('Cortar narração', 60); time.sleep(6); photo('narracao'); raw = length(studio()['sounds'][0]['keep'])
     tap('Cortar narração'); until(lambda: len(studio()['sounds'][0]['keep']) > 1, 120, 'cortou'); wait('Pausas cortadas', 20)
     cut = length(studio()['sounds'][0]['keep']); print('narração', raw, '->', cut); assert cut < raw - 3000; photo('narracao-cortada'); ok('um toque cortou a narração')
-    panel_done(); back()
+    panel_done(); loose()
     # A legenda da narração.
     tap('Legenda$'); wait('O texto sai do que é falado na narração', 10); tap('Leve', scroll=True); sh('input swipe 30 1100 30 1500 300'); time.sleep(1)
     tap('Criar legenda', scroll=True); t = time.time(); time.sleep(5); photo('escutando'); wait('Jeito de aparecer', 1200, err); ok(f'legenda em {time.time()-t:.0f} s'); time.sleep(3); photo('legenda')
     p = studio(); print(json.dumps(p, ensure_ascii=False)[:3000]); panel_done()
     # Uma imagem por cima.
-    tap('Camada$'); wait('camada.*', 40); tap('camada.*'); until(lambda: len(studio()['layers']) == 1, 60, 'a camada entrou'); time.sleep(3); photo('camada'); ok('camada por cima'); back(); time.sleep(1); photo('tudo')
+    tap('Camada$'); wait('camada.*', 40); tap('camada.*'); until(lambda: len(studio()['layers']) == 1, 60, 'a camada entrou'); time.sleep(3); photo('camada'); ok('camada por cima'); loose(); time.sleep(1); photo('tudo')
     p = studio(); total = sum(length(c['keep']) for c in p['clips']); file = export(); got = seconds(file) * 1000
     print('plano', total, 'pronto', got); assert abs(got - total) < 120; ok('o vídeo pronto tem o tamanho certo')
     size = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', file], capture_output=True, text=True).stdout.strip().split(',')
@@ -205,7 +207,7 @@ def fala():
     assert len(heard['retakes']) == 1 and heard['retakes'][0]['removed'] and not any(s < b - 200 and e > a + 100 for s, e in keep); ok('a frase repetida saiu do vídeo')
     seen('Tirei 1 frase'); tap('Manter$', scroll=True); time.sleep(3); assert length(studio()['clips'][0]['keep']) > sum(e - s for s, e in keep) + 700
     tap('Tirar$'); time.sleep(3); assert length(studio()['clips'][0]['keep']) == sum(e - s for s, e in keep); ok('manter e tirar')
-    panel_done(); back(); tap('Legenda$'); tap('Criar legenda', scroll=True); wait('Jeito de aparecer', 900, err); tap('Karaokê', scroll=True); time.sleep(3); photo('legenda'); panel_done()
+    panel_done(); loose(); tap('Legenda$'); tap('Criar legenda', scroll=True); wait('Jeito de aparecer', 900, err); tap('Karaokê', scroll=True); time.sleep(3); photo('legenda'); panel_done()
     file = export(); got = seconds(file) * 1000; want = length(studio()['clips'][0]['keep']); print(got, want); assert abs(got - want) < 150; ok('o vídeo pronto dura o que o plano diz')
 
 def antigo():
