@@ -152,9 +152,12 @@ class StudioFiles {
         await tools.ffmpeg(['-i', pathOf(media), '-vf', 'scale=-2:160', '-frames:v', '1', '-q:v', '5',
           '${folder.path}/0001.jpg']);
       } else {
-        // Só os quadros completos do arquivo: dezenas de vezes mais rápido.
+        // Só os quadros completos do arquivo: dezenas de vezes mais rápido. Há vídeo
+        // com um só, no começo, e a última imagem se repete até o fim.
+        final step = thumbStep(media).inSeconds, seconds = (media.duration.inMilliseconds / 1000).ceil();
         await tools.ffmpeg(['-skip_frame', 'nokey', '-i', pathOf(media), '-an', '-sn',
-          '-vf', 'fps=1/${thumbStep(media).inSeconds}:start_time=0:round=near,scale=-2:160', '-q:v', '5',
+          '-vf', 'scale=-2:160,tpad=stop_mode=clone:stop_duration=$seconds,fps=1/$step:start_time=0:round=near',
+          '-frames:v', '${(seconds / step).ceil()}', '-q:v', '5',
           '${folder.path}/%04d.jpg']);
       }
       await ready.writeAsString('');
