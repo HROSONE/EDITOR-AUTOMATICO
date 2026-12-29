@@ -57,6 +57,11 @@ jobs:
         with: {pattern: apk-*, merge-multiple: true, path: /tmp/t}
       - run: sudo apt-get update -q && sudo apt-get install -yq espeak-ng ffmpeg > /dev/null
       - run: tool/ponta/cenas.sh /tmp/t
+      - name: Mesma assinatura nos dois instaladores de teste
+        run: |
+          keytool -genkeypair -keystore /tmp/k.jks -storepass android -keypass android -alias t -keyalg RSA -validity 9 -dname CN=teste 2> /dev/null
+          signer=$(ls $ANDROID_HOME/build-tools/*/apksigner | tail -1)
+          for f in novo velho; do $signer sign --ks /tmp/k.jks --ks-pass pass:android /tmp/t/$f.apk; done
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

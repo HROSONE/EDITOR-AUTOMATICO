@@ -71,6 +71,9 @@ def pick(button, name):
     fail(f'{button} não abriu a escolha de arquivo')
 def back(): sh('input keyevent 4'); time.sleep(2)
 def launch(): sh(f'am force-stop {app}'); sh(f'am start -W -n {app}/.MainActivity'); wait('Seus projetos|Importar vídeo'); time.sleep(4)
+def install(which):
+    r = subprocess.run(['adb', 'install', '-r', f'{d}/{which}.apk'], capture_output=True, text=True); print(which, r.stdout, r.stderr)
+    assert 'Success' in r.stdout, f'{which} não instalou'
 def ok(m): print('OK:', m, flush=True)
 adb('root'); time.sleep(3); adb('wait-for-device')
 sh('wm size 720x1560'); sh('wm density 280'); time.sleep(20)
@@ -146,7 +149,7 @@ def export():
     return f'{d}/{part}.mp4'
 
 def novo():
-    print(adb('install', '-r', f'{d}/novo.apk')); launch(); photo('inicio')
+    install('novo'); launch(); photo('inicio')
     # Três coisas da galeria, na ordem tocada.
     tap('Criar vídeo'); wait('cena um.*', 60); photo('galeria'); hold('cena um.*'); tap('cena dois.*'); tap('foto tres.*'); photo('galeria-marcada')
     tap('(?i)(select|selecionar|open)$'); wait('Salvar vídeo', 60)
@@ -182,7 +185,7 @@ def novo():
     tap('Camada$'); wait('Show roots', 40); time.sleep(3)
     if not find('camada.*'): tap('Show roots'); tap('Recent$'); time.sleep(3)
     tap('camada.*'); until(lambda: len(studio()['layers']) == 1, 60, 'a camada entrou'); time.sleep(3); photo('camada'); ok('camada por cima'); loose(); time.sleep(1); photo('tudo')
-    p = studio(); total = sum(length(c['keep']) for c in p['clips']); file = export(); got = seconds(file) * 1000
+    p = studio(); total = max([sum(length(c['keep']) for c in p['clips'])] + [x['startMs'] + length(x['keep']) for x in p['sounds']]); file = export(); got = seconds(file) * 1000
     print('plano', total, 'pronto', got); assert abs(got - total) < 120; ok('o vídeo pronto tem o tamanho certo')
     size = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', file], capture_output=True, text=True).stdout.strip().split(',')
     assert int(size[0]) < int(size[1]), size
@@ -200,7 +203,7 @@ def novo():
 
 def fala():
     """Um vídeo com a própria fala: pausas, frase repetida e legenda dele mesmo."""
-    print(adb('install', '-r', f'{d}/novo.apk')); launch()
+    install('novo'); launch()
     tap('Criar vídeo'); wait('video_errado.*', 60); tap('video_errado.*'); wait('Salvar vídeo', 60); until(lambda: len(studio()['clips']) == 1, 120, 'o vídeo entrou')
     tap('Legenda$'); wait('O texto sai do que é falado no vídeo', 10); tap('Leve', scroll=True); panel_done()
     raw = length(studio()['clips'][0]['keep'])
@@ -217,11 +220,11 @@ def fala():
 
 def antigo():
     """Quem atualiza da 0.10.0 encontra os projetos como deixou."""
-    print(adb('install', '-r', f'{d}/velho.apk')); launch()
+    install('velho'); launch()
     pick('Subir narração', 'narracao teste.*'); before = wait('Tinha .* e ficou com', 120, err); back(); time.sleep(2)
     pick('Importar vídeo', 'video_teste.*'); tap('Gerar legendas automaticamente'); tap('Leve', scroll=True); scroll_top()
     tap('Analisar e editar', scroll=True); wait(r'\d+ legendas', 1200, err); old = project(); count = [x for x in shown() if re.search(r'legendas$|cortes$|a menos$', x)]; print(count)
-    print(adb('install', '-r', f'{d}/novo.apk')); launch(); time.sleep(5); photo('inicio'); print(shown())
+    install('novo'); launch(); time.sleep(5); photo('inicio'); print(shown()); assert find('Criar vídeo'), 'não abriu a versão nova'
     tap('narracao teste'); assert wait('Tinha .* e ficou com', 20) == before; ok('a narração antiga abriu igual'); back(); time.sleep(2)
     tap('video_teste'); tap('Gerar legendas automaticamente'); wait(r'\d+ legendas'); assert [x for x in shown() if re.search(r'legendas$|cortes$|a menos$', x)] == count and project() == old; ok('o vídeo antigo abriu igual')
     tap('Aplicar cortes', scroll=True); wait('Vídeo final', 300, err); ok('o vídeo antigo fica pronto na versão nova')
