@@ -81,7 +81,7 @@ class _ShareAppSheetState extends State<ShareAppSheet> {
           ListTile(leading: const Icon(Icons.link), title: const Text('Mandar o link'),
             subtitle: const Text('A pessoa toca e baixa a versão mais nova.'), onTap: _link),
           ListTile(leading: const Icon(Icons.android), title: const Text('Mandar o arquivo APK'),
-            subtitle: const Text('Baixa cerca de 56 MB antes de mandar.'), onTap: _file),
+            subtitle: const Text('Baixa cerca de 60 MB antes de mandar.'), onTap: _file),
           if (_error != null) Padding(padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
             child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error))),
         ] else Padding(padding: const EdgeInsets.symmetric(horizontal: 16), child: Column(
