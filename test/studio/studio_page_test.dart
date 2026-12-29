@@ -37,6 +37,8 @@ class _NoPlayer extends VideoPlayerPlatform {
 
 class _Ears implements StudioEars {
   int written = 0;
+  double? Function()? bar;
+  final bars = <double?>[];
   @override
   void cancel() {}
   @override
@@ -50,6 +52,12 @@ class _Ears implements StudioEars {
   Future<Narration> write(StudioMedia media, Narration heard, TranscriptionModel model, StageCallback onStage,
     ProgressCallback onProgress) async {
     written++;
+    onStage('Baixando: 10 de 190 MB');
+    onProgress(.1);
+    onStage('Baixando: 20 de 190 MB');
+    bars.add(bar?.call());
+    onStage('Transcrevendo');
+    bars.add(bar?.call());
     return heard.copyWith(retakes: const [], cues: [
       SubtitleCueData.fromWords([
         CaptionWord(text: 'O', start: ms(200), end: ms(400)), CaptionWord(text: 'espirro', start: ms(400), end: ms(1400))]),
@@ -241,9 +249,11 @@ void main() {
     await tester.tap(find.text('Legenda'));
     await settle(3);
     expect(find.text('O texto sai do que é falado na narração.'), findsOneWidget);
+    ears.bar = () => c().job?.progress;
     await tester.tap(find.text('Criar legenda'));
     await until(() => c().project.captions && c().job == null);
     expect(ears.written, 1);
+    expect(ears.bars, [.1, null]);
     await settle();
     await tester.tap(find.text('Karaokê'));
     await settle(2);

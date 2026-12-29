@@ -217,7 +217,7 @@ class AutomaticEditorService {
     }
     final rate = pickFrameRate(videoStreams.first.getAverageFrameRate());
     timeline = timeline.snappedToFrames(rate.value);
-    final size = _displaySize(videoStreams.first);
+    final size = await _displaySize(source, directory, videoStreams.first);
     final blocks = layoutCaptions(
       cues: timeline.retimeCues([
         for (final cue in cues)
@@ -325,20 +325,20 @@ class AutomaticEditorService {
   }
 
   /// O celular costuma gravar deitado e só anotar no arquivo que é para girar.
-  Size _displaySize(StreamInformation stream) {
-    final width = stream.getWidth() ?? 0;
-    final height = stream.getHeight() ?? 0;
-    var rotation = 0.0;
-    final sideData = stream.getProperty('side_data_list');
-    // ignore: avoid_print
-    print('SONDA ${stream.getAllProperties()}');
-    if (sideData is List) {
-      for (final item in sideData) {
-        if (item is Map && item['rotation'] is num) rotation = (item['rotation'] as num).toDouble();
-      }
+  /// Nem todo aparelho conta essa anotação, então a medida vem de um quadro já
+  /// girado, que é como o vídeo pronto sai.
+  Future<Size> _displaySize(File source, Directory directory, StreamInformation stream) async {
+    final frame = File('${directory.path}/medida.jpg');
+    try {
+      await FFmpegKit.execute('-y -i ${quoteArgument(source.path)} -map 0:v:0 -frames:v 1 -q:v 10 ${quoteArgument(frame.path)}');
+      final seen = await frame.exists()
+          ? (await FFprobeKit.getMediaInformation(frame.path)).getMediaInformation()?.getStreams().firstOrNull : null;
+      final width = seen?.getWidth() ?? 0, height = seen?.getHeight() ?? 0;
+      if (width > 0 && height > 0) return Size(width.toDouble(), height.toDouble());
+    } finally {
+      if (await frame.exists()) await frame.delete();
     }
-    final sideways = (rotation.abs() % 180 - 90).abs() < 1;
-    if (width <= 0 || height <= 0) return const Size(720, 1280);
-    return sideways ? Size(height.toDouble(), width.toDouble()) : Size(width.toDouble(), height.toDouble());
+    final width = stream.getWidth() ?? 0, height = stream.getHeight() ?? 0;
+    return width > 0 && height > 0 ? Size(width.toDouble(), height.toDouble()) : const Size(720, 1280);
   }
 }

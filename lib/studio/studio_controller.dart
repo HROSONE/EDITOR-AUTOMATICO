@@ -540,6 +540,8 @@ class StudioController extends ChangeNotifier {
 
   // ---- Trabalhos demorados
 
+  static final _digits = RegExp(r'\d+');
+
   /// Devolve nulo se deu certo, ou o que dizer à pessoa.
   Future<String?> _work(String title,
     Future<void> Function(StageCallback stage, ProgressCallback progress) body) async {
@@ -552,7 +554,11 @@ class StudioController extends ChangeNotifier {
     try {
       await body(
         (text) {
-          if (_job != null) _job = (title: title, stage: text, progress: null);
+          // Enquanto só os números do texto mudam, a barra continua de onde está.
+          if (_job case final now?) {
+            final same = now.stage.replaceAll(_digits, '') == text.replaceAll(_digits, '');
+            _job = (title: title, stage: text, progress: same ? now.progress : null);
+          }
           _tell();
         },
         (value) {
