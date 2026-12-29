@@ -13,5 +13,6 @@ void main() {
 
   test('fora do Android usa a tela de arquivos', () {
     expect(const PhoneGallery().pick(), throwsA(isA<NoGallery>()));
+    expect(const PhoneGallery().pickBackup(), throwsA(isA<NoGallery>()));
   });
 }

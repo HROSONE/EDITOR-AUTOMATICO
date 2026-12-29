@@ -7,6 +7,7 @@ permissions:
 jobs:
   # Só diz se o segredo está lá e se é a chave certa. Nunca mostra o conteúdo.
   chave:
+    if: false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,12 +21,11 @@ jobs:
           got=$(keytool -list -v -alias editor -keystore "$RUNNER_TEMP/c.p12" -storepass:env SENHA 2> /dev/null | sed -n 's/.*SHA256: //p' | tr -d ':[:space:]' | tr A-F a-f)
           [ "$got" = "$(cat tool/assinatura.txt)" ] && echo "CHAVE: certa" || { echo "CHAVE: errada"; exit 1; }
   efeitos:
-    if: false
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        parte: [troca]
+        parte: [trazer]
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -63,11 +63,9 @@ jobs:
             cp build/app/outputs/flutter-apk/app-release.apk /tmp/t/$2.apk
           }
           build 2 novo
-          rm -rf android; build 3 novo2
-          git fetch -q --depth 1 origin main; git worktree add -q /tmp/antiga FETCH_HEAD
-          (cd /tmp/antiga; unset CHAVE_ARQUIVO CHAVE_SENHA; build 1 antigo)
           python3 tool/pacote_atualizacao.py /tmp/t/pacote 2 0.15.0 "$(cat tool/base_publicada.txt)" "$(cat NOVIDADES.txt)" https://github.com x86_64=/tmp/t/novo.apk
           which ffmpeg || sudo apt-get install -yq ffmpeg > /dev/null
+          ffmpeg -v error -f lavfi -i testsrc2=s=400x400 -frames:v 1 /tmp/t/foto.jpg
           for v in "um ilha0 0x305070 22 testsrc2" "dois raio0 0x703040 16 smptehdbars"; do
             set -- $v
             ffmpeg -v error -f lavfi -i "$5=s=720x1280:r=30:d=$4" -i tool/ponta/vozes/$2.ogg -t $4 -map 0:v -map 1:a -c:v libx264 -pix_fmt yuv420p -c:a aac "/tmp/t/cena $1.mp4"

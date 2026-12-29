@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../services/device_bridge.dart';
+import '../services/gallery.dart';
 import '../services/project_backup.dart';
 import '../services/project_store.dart';
 import '../studio/palette.dart';
@@ -24,8 +25,15 @@ class BackupCard extends StatefulWidget {
   /// Onde Downloads não aceita, a pessoa escolhe para onde mandar.
   final Future<void> Function(String path) send;
 
-  static Future<String?> _pickFile() async =>
-      (await FilePicker.platform.pickFiles(type: FileType.any, allowMultiple: false, withData: false))?.files.firstOrNull?.path;
+  static Future<String?> _pickFile() async {
+    try {
+      return await const PhoneGallery().pickBackup();
+    } on CopyFailed {
+      throw const BackupProblem('Não consegui copiar esse arquivo. Veja se há espaço livre no celular e tente de novo.');
+    } on NoGallery {
+      return (await FilePicker.platform.pickFiles(type: FileType.any, allowMultiple: false, withData: false))?.files.firstOrNull?.path;
+    }
+  }
 
   static Future<void> _sendFile(String path) => Share.shareXFiles([XFile(path, mimeType: 'application/x-tar')]);
 
@@ -119,9 +127,45 @@ class _BackupCardState extends State<BackupCard> {
     }
   }
 
-  Future<void> _bring() => _run('Trazendo os projetos', (backup) async {
-    final path = await widget.pick();
-    if (path == null || !mounted) return null;
+  /// Os arquivos guardados que o Android deixa este app ler. Depois de instalar o
+  /// app de novo ele esconde os antigos, e só a tela de arquivos chega neles.
+  Future<List<_Saved>> _saved() async {
+    final found = <_Saved>[];
+    try {
+      await for (final file in Directory(widget.downloads).list()) {
+        if (file is! File || !_name.hasMatch(file.uri.pathSegments.last)) continue;
+        try {
+          await (await file.open()).close();
+          final about = await file.stat();
+          found.add((file: file, at: about.modified, size: about.size));
+        } on FileSystemException {
+          continue;
+        }
+      }
+    } on FileSystemException {
+      return found;
+    }
+    return found..sort((a, b) => b.at.compareTo(a.at));
+  }
+
+  static final _name = RegExp(r'^projetos-editor-.*\.tar$');
+
+  Future<void> _bring() async {
+    if (_busy) return;
+    final saved = await _saved();
+    if (!mounted) return;
+    final choice = await showModalBottomSheet<_Choice>(context: context, isScrollControlled: true, showDragHandle: true,
+      backgroundColor: Palette.surface, builder: (_) => _BringSheet(saved: saved));
+    if (choice == null || !mounted) return;
+    await _restore(choice.file);
+  }
+
+  Future<void> _restore(File? chosen) => _run('Trazendo os projetos', (backup) async {
+    final path = chosen?.path ?? await widget.pick();
+    if (!mounted) return null;
+    if (path == null) {
+      throw const BackupProblem('Nenhum arquivo foi escolhido, e nada mudou. Toque em “Trazer de volta” para tentar de novo.');
+    }
     final store = ProjectStore(), file = File(path);
     try {
       final current = await store.load();
@@ -178,4 +222,53 @@ class _BackupCardState extends State<BackupCard> {
             color: _failed ? Theme.of(context).colorScheme.error : Palette.voice)))),
       ])));
   }
+}
+
+typedef _Saved = ({File file, DateTime at, int size});
+
+/// O arquivo tocado na lista, ou nenhum para procurar na tela de arquivos.
+class _Choice {
+  const _Choice(this.file);
+  final File? file;
+}
+
+class _BringSheet extends StatelessWidget {
+  const _BringSheet({required this.saved});
+  final List<_Saved> saved;
+
+  static String _when(DateTime at) {
+    String two(int value) => value.toString().padLeft(2, '0');
+    return '${two(at.day)}/${two(at.month)}/${at.year}, ${two(at.hour)}:${two(at.minute)}';
+  }
+
+  @override
+  Widget build(BuildContext context) => SafeArea(child: SingleChildScrollView(
+    padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+    child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      const Text('Trazer os projetos de volta', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700)),
+      const SizedBox(height: 10),
+      if (saved.isNotEmpty) ...[
+        const Text('Toque no arquivo que você quer trazer. O mais novo está em cima.', style: TextStyle(height: 1.4)),
+        const SizedBox(height: 8),
+        for (final item in saved) ListTile(contentPadding: EdgeInsets.zero,
+          leading: const Icon(Icons.inventory_2_outlined, color: Palette.voice),
+          title: Text('Guardado em ${_when(item.at)}'),
+          subtitle: Text('${_BackupCardState._size(item.size)} · ${item.file.uri.pathSegments.last}'),
+          onTap: () => Navigator.pop(context, _Choice(item.file))),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(50)),
+          onPressed: () => Navigator.pop(context, const _Choice(null)),
+          icon: const Icon(Icons.folder_open_outlined), label: const Text('Procurar em outro lugar')),
+      ] else ...[
+        const Text('Vai abrir a pasta Downloads do celular. Toque no arquivo que começa com “projetos-editor”.',
+          style: TextStyle(height: 1.4)),
+        const SizedBox(height: 8),
+        const Text('Se ele não aparecer, toque nos três risquinhos no alto e escolha “Downloads”.',
+          style: TextStyle(height: 1.4)),
+        const SizedBox(height: 16),
+        FilledButton.icon(style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
+          onPressed: () => Navigator.pop(context, const _Choice(null)),
+          icon: const Icon(Icons.folder_open_outlined), label: const Text('Escolher o arquivo')),
+      ],
+    ])));
 }
