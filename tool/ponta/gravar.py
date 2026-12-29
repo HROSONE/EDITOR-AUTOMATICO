@@ -76,14 +76,8 @@ def install(which):
     assert 'Success' in r.stdout, f'{which} não instalou'
 
 def ok(m): print('OK:', m, flush=True)
-def gallery(name):
-    for _ in range(6):
-        tap('Criar vídeo'); wait('Show roots', 60); end = time.time() + 15
-        while time.time() < end:
-            if find(name): return
-            time.sleep(2)
-        print('a lista do emulador abriu vazia, tentando de novo'); back(); time.sleep(8)
-    fail(f'a galeria não mostrou {name}')
+def gallery():
+    tap('Criar vídeo'); wait(r'(Photo|Video|Media).*taken.*', 60); tap(r'(Photo|Video|Media).*taken.*'); tap('Add.*', 20)
 err = r'Não foi|Não conse|Falhou|Exception|parou'
 def project(kind='project_state'):
     p = sh(f'ls -t /data/data/{app}/files/automatic_editor/*/{kind}.json').split('\n')[0].strip()
@@ -140,7 +134,7 @@ f = sh(f"find /data/data/{app} -path '*audios*' -name '*.m4a'").strip(); print(f
 got = seconds(f'{d}/voz.m4a'); print(got, c / 88200); assert abs(got - c / 88200) < .2 and size() == 0; ok('virou projeto de áudio inteiro')
 print(subprocess.run(['ffmpeg', '-hide_banner', '-i', f'{d}/voz.m4a', '-af', 'volumedetect', '-f', 'null', '-'], capture_output=True, text=True).stderr[-400:])
 # Dentro do editor de vídeo.
-launch(); gallery('cena um.*'); tap('cena um.*'); wait('Salvar vídeo', 60)
+launch(); gallery(); wait('Salvar vídeo', 60)
 until(lambda: len(studio()['clips']) == 1, 240, 'o vídeo'); time.sleep(4)
 tap('Música ou voz'); photo('8-escolha'); tap('Gravar narração.*'); wait('Gravar$'); tap('Gravar$'); wait('Gravando', 15); time.sleep(4); tap('Pronto$')
 wait('Gravação pronta', 40, err); tap('Usar esta gravação'); until(lambda: len(studio()['sounds']) == 1, 60, 'a narração entrou'); time.sleep(4); photo('9-no-video'); assert size() == 0
