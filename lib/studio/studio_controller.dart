@@ -14,6 +14,7 @@ import '../services/edit_timeline.dart';
 import '../services/narration_service.dart';
 import '../services/speech_engine.dart';
 import '../services/transcription_models.dart';
+import 'effect_list.dart';
 import 'keep_ranges.dart';
 import 'media_tools.dart';
 import 'studio_ears.dart';
@@ -249,12 +250,39 @@ class StudioController extends ChangeNotifier {
       return _project.copyWith(media: {..._project.media, media.id: media}, sounds: [..._project.sounds, sound]);
     });
 
+  /// Coloca um efeito do pacote na hora em que a prévia está. O mesmo som usado
+  /// de novo não ocupa mais espaço.
+  Future<String?> addEffect(SoundEffect effect, Future<File> Function(SoundEffect effect) take) async {
+    unawaited(player.pause());
+    final name = '${effect.category}: ${effect.name}';
+    StudioProject place(StudioMedia media) {
+      // No fim do vídeo não sobraria tempo para ouvir.
+      final late = _project.duration > Duration.zero && position >= _project.duration;
+      final last = _project.duration - media.duration;
+      final sound = SoundItem(id: _newId(), media: media.id, keep: [TimeRange(Duration.zero, media.duration)],
+        start: !late ? position : last.isNegative ? Duration.zero : last, voice: false, effect: true);
+      _selected = sound.id;
+      return _project.copyWith(media: {..._project.media, media.id: media}, sounds: [..._project.sounds, sound]);
+    }
+    final known = _project.media.values.where((media) => media.kind == MediaKind.sound && media.name == name).firstOrNull;
+    if (known != null) {
+      edit(place(known));
+      return null;
+    }
+    try {
+      final file = await take(effect);
+      return await _bring([(path: file.path, name: name)], soundOnly: true, title: 'Colocando o efeito', place);
+    } on Object {
+      return 'Não consegui abrir este efeito. Tente de novo.';
+    }
+  }
+
   Future<String?> _bring(List<({String path, String name})> picked,
-    StudioProject Function(StudioMedia media) place, {bool soundOnly = false}) async {
+    StudioProject Function(StudioMedia media) place, {bool soundOnly = false, String? title}) async {
     if (picked.isEmpty) return null;
     _after = _project.clipAt(position)?.clip.id;
     final problems = <String>[];
-    await _work(soundOnly ? 'Abrindo o áudio' : 'Trazendo da galeria', (stage, progress) async {
+    await _work(title ?? (soundOnly ? 'Abrindo o áudio' : 'Trazendo da galeria'), (stage, progress) async {
       final before = _project;
       for (final (index, item) in picked.indexed) {
         if (_canceled) break;

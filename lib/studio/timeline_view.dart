@@ -16,7 +16,7 @@ import 'studio_controller.dart';
 import 'studio_files.dart';
 import 'studio_project.dart';
 
-enum _Row { layer, main, caption, voice, music }
+enum _Row { layer, main, caption, voice, music, effect }
 
 /// Uma coisa desenhada na linha do tempo, com as horas dela e a altura.
 class _Box {
@@ -70,7 +70,8 @@ class _Layout {
       if (cues.isNotEmpty) top += 34;
     }
     lanes(_Row.voice, [for (final sound in project.sounds) if (sound.voice) sound], 38, 'Narração');
-    lanes(_Row.music, [for (final sound in project.sounds) if (!sound.voice) sound], 30, 'Música');
+    lanes(_Row.music, [for (final sound in project.sounds) if (!sound.voice && !sound.effect) sound], 30, 'Música');
+    lanes(_Row.effect, [for (final sound in project.sounds) if (sound.effect) sound], 28, 'Efeito');
     height = top + 8;
   }
 
@@ -107,6 +108,9 @@ class _TimelineViewState extends State<TimelineView> with TickerProviderStateMix
   double _scale = 40;
   double _scaleAtGrab = 40;
   double _top = 0;
+
+  /// O item tocado que a linha já trouxe para a vista.
+  String? _brought;
   bool _touched = false;
 
   /// Avisa o desenho de que algo mudou sem ser o projeto.
@@ -424,6 +428,13 @@ class _TimelineViewState extends State<TimelineView> with TickerProviderStateMix
   Widget build(BuildContext context) => LayoutBuilder(builder: (context, constraints) {
     final size = constraints.biggest;
     final empty = _c.project.duration == Duration.zero && _c.project.clips.isEmpty;
+    // O que acabou de entrar pode ter ficado mais embaixo, fora da vista.
+    if (_c.selected?.id != _brought) {
+      _brought = _c.selected?.id;
+      if (_selectedBox case final box?) {
+        _top = min(max(_top, box.top + box.height + 8 - size.height), box.top - 28);
+      }
+    }
     _top = _top.clamp(0.0, max(0.0, layout.height - size.height));
     return ClipRect(child: Stack(children: [
       Positioned.fill(child: Listener(
@@ -591,6 +602,9 @@ class _TimelinePainter extends CustomPainter {
       case _Row.music:
         canvas.drawRect(rect, Paint()..color = Palette.musicDark);
         _wave(canvas, size, box, rect, Palette.music);
+      case _Row.effect:
+        canvas.drawRect(rect, Paint()..color = Palette.effect);
+        _label(canvas, c.project.mediaOf(box.item!).name, rect.left + 6, rect, Palette.effectInk);
     }
     final item = box.item;
     if (selected && item != null && item is! LayerItem) {

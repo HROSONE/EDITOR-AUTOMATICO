@@ -19,6 +19,8 @@ abstract final class Palette {
   static const voiceDark = Color(0xFF14523F);
   static const music = Color(0xFF6FA8FF);
   static const musicDark = Color(0xFF213F78);
+  static const effect = Color(0xFFC79BFF);
+  static const effectInk = Color(0xFF2A1247);
   static const layer = Color(0xFFFF9166);
 
   static ThemeData get theme {

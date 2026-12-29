@@ -1,1 +1,1 @@
-Botão “Compartilhar app” na tela inicial: manda para outra pessoa o link ou o próprio arquivo do editor.
+Efeitos sonoros no editor: 194 sons em 14 tipos, como whoosh, queda, soco, corrida, carro, vento e risada. Escute e toque em “Pôr aqui”.
