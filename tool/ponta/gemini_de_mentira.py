@@ -28,6 +28,13 @@ class H(BaseHTTPRequestHandler):
             log.write(f"SOM {blobs[0]['mimeType']} {len(raw)} bytes {sec:.1f} s\n")
             heard.append(1); some = WORDS if len(heard) % 2 else OTHER; n = int(sec / .45); words = [{'word': some[i], 'startOffset': f'{i*.45:.3f}s', 'endOffset': f'{i*.45+.4:.3f}s'} for i in range(min(n, len(some)))]
             return self.say(200, {'candidates': [{'content': {'parts': [{'text': ' '.join(w['word'] for w in words), 'audioTranscription': {'words': words}}]}}]})
+        asked = ' '.join(p.get('text', '') for p in parts)
+        if 'O ESTILO DELA' in asked:
+            mine = asked.split('"""')[1].strip(); log.write(f'ESTILO {mine} | FALA {asked.split(chr(34)*3)[3].strip()[:300]}\n')
+            fast = 'rapidos' in mine
+            plan = {'ritmo': 'rapido', 'tirar': [{'de': 1, 'ate': 6}], 'pausas': [], 'imagem': 'agitado', 'movimentos': ['zoomIn', 'zoomOut', 'punch'], 'destaques': [{'palavra': 12, 'movimento': 'punch'}], 'transicoes': ['flash']} if fast else \
+                {'ritmo': 'semCortes', 'tirar': [], 'pausas': [], 'imagem': 'parado', 'movimentos': ['zoomIn'], 'destaques': [], 'transicoes': []}
+            return self.say(200, {'candidates': [{'content': {'parts': [{'text': json.dumps(plan)}]}}]})
         log.write(f"FOTOS {len(blobs)} {sum(len(b['data']) for b in blobs)}\n")
         self.say(200, {'candidates': [{'content': {'parts': [{'text': json.dumps([{'foto': i + 1, 'box_2d': [150, 150, 350, 350]} for i in range(len(blobs))])}]}}]})
 ThreadingHTTPServer(('0.0.0.0', 8123), H).serve_forever()

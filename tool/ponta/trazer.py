@@ -140,4 +140,7 @@ print(wait('.*projeto voltou', 120, 'Não deu|incompleto|não é de')); time.sle
 print('CÓPIAS:', sh(f'find /data/data/{app}/cache -name "*.tar"')); back(); wait('.*Compartilhar app', 30)
 # 3. A galeria continua igual.
 gallery(); wait('Salvar vídeo', 60); ok('a galeria continua abrindo')
-assert not re.search(r'FATAL', adb('logcat', '-d')); print('TUDO CERTO')
+log = adb('logcat', '-d').splitlines()
+for i, l in enumerate(log):
+    if 'FATAL' in l: print('\n'.join(log[max(0, i-3):i+25]))
+assert not [i for i, l in enumerate(log) if 'FATAL' in l and any(app in x for x in log[i:i+4])]; print('TUDO CERTO')

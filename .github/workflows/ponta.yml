@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        parte: [trazer]
+        parte: [trazer, seguir, estilo]
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -59,13 +59,14 @@ jobs:
             sed -i "s/'arm64-v8a', 'armeabi-v7a'/'x86_64'/" ~/.pub-cache/hosted/pub.dev/whisper_cpp_flutter_plus-0.5.1/android/build.gradle
             flutter build apk --release --no-tree-shake-icons --target-platform android-x64 --build-number=$1 \
               --dart-define=APP_BUILD=$1 --dart-define=APP_VERSION=teste-$1 --dart-define=APP_BASE=$base \
-              --dart-define=UPDATE_URL=http://10.0.2.2:8000/atualizacao.json
+              --dart-define=UPDATE_URL=http://10.0.2.2:8000/atualizacao.json $3
             cp build/app/outputs/flutter-apk/app-release.apk /tmp/t/$2.apk
           }
-          build 2 novo
+          if [ ${{ matrix.parte }} = estilo ]; then build 2 gemini --dart-define=GEMINI_URL=http://10.0.2.2:8123/v1beta; cp /tmp/t/gemini.apk /tmp/t/novo.apk; else build 2 novo; fi
           python3 tool/pacote_atualizacao.py /tmp/t/pacote 2 0.15.0 "$(cat tool/base_publicada.txt)" "$(cat NOVIDADES.txt)" https://github.com x86_64=/tmp/t/novo.apk
           which ffmpeg || sudo apt-get install -yq ffmpeg > /dev/null
           ffmpeg -v error -f lavfi -i testsrc2=s=400x400 -frames:v 1 /tmp/t/foto.jpg
+          bash tool/ponta/anda.sh /tmp/t/anda.mp4 tool/ponta/vozes/ilha0.ogg
           for v in "um ilha0 0x305070 22 testsrc2" "dois raio0 0x703040 16 smptehdbars"; do
             set -- $v
             ffmpeg -v error -f lavfi -i "$5=s=720x1280:r=30:d=$4" -i tool/ponta/vozes/$2.ogg -t $4 -map 0:v -map 1:a -c:v libx264 -pix_fmt yuv420p -c:a aac "/tmp/t/cena $1.mp4"
@@ -86,7 +87,7 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot-save
           script: |
-            python3 -m http.server 8000 -d /tmp/t/pacote > /tmp/t/servidor.txt 2>&1 & python3 -u tool/ponta/${{ matrix.parte }}.py /tmp/t
+            touch /tmp/t/gemini.txt; python3 -u tool/ponta/gemini_de_mentira.py /tmp/t/gemini.txt > /tmp/t/falso.txt 2>&1 & python3 -m http.server 8000 -d /tmp/t/pacote > /tmp/t/servidor.txt 2>&1 & python3 -u tool/ponta/${{ matrix.parte }}.py /tmp/t
       - name: Pictures in the log
         if: always()
         run: |
