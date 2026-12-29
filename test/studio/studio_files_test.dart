@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:editor_automatico/studio/studio_files.dart';
+import 'package:editor_automatico/widgets/video_preview.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'host_tools.dart';
@@ -41,5 +42,11 @@ void main() {
     final files = StudioFiles(Directory('${folder.path}/p'), HostMediaTools());
     final media = await files.bring('${folder.path}/v.mp4', 'v.mp4');
     expect((await files.thumbs(media)).length, 6);
+  });
+
+  test('a sobra do último bloco fica fora da tela', () {
+    expect(WholeVideo.extra(1280), 1);
+    expect(1080 * WholeVideo.extra(1080), closeTo(1088, 1e-6));
+    expect(WholeVideo.extra(0), 1);
   });
 }
