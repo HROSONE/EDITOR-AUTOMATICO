@@ -16,6 +16,22 @@ void togglePlayback(VideoPlayerController controller) {
   controller.play();
 }
 
+/// O vídeo sem o fio verde na borda. O arquivo guarda a imagem em blocos de 16, e
+/// há aparelho que mostra também a sobra do último bloco: ela fica fora da tela.
+class WholeVideo extends StatelessWidget {
+  const WholeVideo(this.controller, {super.key});
+  final VideoPlayerController controller;
+
+  static double extra(double side) => side <= 0 ? 1 : (side / 16).ceil() * 16 / side;
+
+  @override
+  Widget build(BuildContext context) {
+    final size = controller.value.size;
+    return ClipRect(child: Transform.scale(scaleX: extra(size.width), scaleY: extra(size.height),
+      alignment: Alignment.topLeft, child: VideoPlayer(controller)));
+  }
+}
+
 /// Vídeo com os controles embaixo e o botão de tela cheia.
 class VideoPreview extends StatelessWidget {
   const VideoPreview({super.key, required this.controller});
@@ -30,7 +46,7 @@ class VideoPreview extends StatelessWidget {
           aspectRatio: controller.value.aspectRatio,
           child: GestureDetector(
             onTap: () => togglePlayback(controller),
-            child: ClipRRect(borderRadius: BorderRadius.circular(12), child: VideoPlayer(controller)),
+            child: ClipRRect(borderRadius: BorderRadius.circular(12), child: WholeVideo(controller)),
           ),
         ),
       ),
@@ -119,7 +135,7 @@ class _FullscreenVideoPageState extends State<FullscreenVideoPage> {
           onTap: () => setState(() => _showControls = !_showControls),
           child: Center(child: AspectRatio(
             aspectRatio: widget.controller.value.aspectRatio,
-            child: VideoPlayer(widget.controller),
+            child: WholeVideo(widget.controller),
           )),
         ),
       ),
