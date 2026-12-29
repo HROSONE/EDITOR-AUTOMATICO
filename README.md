@@ -2,8 +2,12 @@
 
 Aplicativo Flutter Android-first para editar vídeos e narrações com processamento local.
 
-## Estado atual — versão 0.10.0
+## Estado atual — versão 0.11.0
 
+- Tela inicial com “Criar vídeo” e “Só áudio”, e os projetos em quadradinhos com capa e duração (`pages/home_page.dart`, `project_covers.dart`). Projetos de versões anteriores abrem nas telas antigas, sem mudança.
+- Editor com linha do tempo (`lib/studio/`): vários vídeos e fotos em fila, narração e música embaixo, vídeos e imagens por cima, dividir, aparar pela borda, trocar de lugar, volume, formato da tela, desfazer e refazer. Tudo fica em `studio.json`, e nada mexe nos arquivos originais.
+- Um toque corta as pausas da narração ou da fala dos vídeos. A legenda sai da narração, se houver; se não, da fala dos vídeos (`studio_controller.dart`, `studio_ears.dart`).
+- O som é somado num arquivo só, usado na prévia e no vídeo pronto (`sound_mix.dart`). Cada pedaço vira um vídeo com o número exato de quadros, e depois eles são emendados (`studio_render.dart`).
 - Importação de vídeo e cópia para armazenamento privado.
 - Narração em áudio: corte automático das pausas ao abrir, com o áudio pronto para ouvir, salvar ou compartilhar em M4A (`narration_service.dart`).
 - Transcrição da narração para copiar, por frase ou por palavra, com os tempos do áudio já cortado.

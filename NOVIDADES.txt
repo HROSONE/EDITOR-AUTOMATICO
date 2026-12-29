@@ -1,1 +1,1 @@
-Agora ele acha bem mais frases repetidas, mesmo quando você troca palavras ou recomeça sem parar. E transcreve mais rápido.
+O editor ficou completo: tela inicial nova e linha do tempo com vários vídeos, fotos, narração, música, legenda, corte automático e camadas por cima.

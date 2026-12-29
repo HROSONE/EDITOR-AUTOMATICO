@@ -90,11 +90,9 @@ void main() {
     ])});
     await tester.pumpWidget(const EditorAutomaticoApp());
     await tester.pumpAndSettle();
-    expect(find.text('Subir narração'), findsOneWidget);
-    await tester.scrollUntilVisible(find.text('velho.mp4'), 200);
-    Finder icon(String title, IconData icon) =>
-        find.descendant(of: find.widgetWithText(ListTile, title), matching: find.byIcon(icon));
-    expect(icon('velho.mp4', Icons.play_arrow), findsOneWidget);
-    expect(icon('fala.m4a', Icons.mic_none), findsOneWidget);
+    expect(find.text('Só áudio'), findsOneWidget);
+    await tester.scrollUntilVisible(find.bySemanticsLabel('velho'), 200, scrollable: find.byType(Scrollable).first);
+    expect(find.bySemanticsLabel('fala'), findsOneWidget);
+    expect(find.byIcon(Icons.graphic_eq), findsNWidgets(3));
   });
 }
