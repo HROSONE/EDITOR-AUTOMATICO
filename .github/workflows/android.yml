@@ -23,6 +23,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    outputs:
+      base: ${{ steps.app.outputs.base }}
+      version: ${{ steps.app.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -35,13 +38,14 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
       - name: Prepare Android project
+        id: app
         run: |
           flutter create . --platforms=android --project-name editor_automatico
           base=$(tool/base.sh "$FLUTTER_VERSION")
           version=$(sed -n 's/^version: \([0-9.]*\).*/\1/p' pubspec.yaml)
           python3 tool/preparar_android.py "$base"
-          echo "BASE=$base" >> "$GITHUB_ENV"
-          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           # Sem --no-pub: é o pub que tira o plugin de teste da versão final.
           # Sem o corte de ícones, um ícone novo funciona também em quem só atualiza o código.
           echo "BUILD_FLAGS=--release --no-tree-shake-icons --build-number=$GITHUB_RUN_NUMBER --dart-define=APP_BUILD=$GITHUB_RUN_NUMBER --dart-define=APP_VERSION=$version --dart-define=APP_BASE=$base" >> "$GITHUB_ENV"
@@ -51,30 +55,21 @@ jobs:
         run: flutter analyze --no-pub
       - name: Test
         run: flutter test --no-pub
-      - name: Build APK for older phones (32-bit)
-        run: |
-          mkdir -p apk
-          flutter build apk $BUILD_FLAGS --target-platform android-arm
-          cp build/app/outputs/flutter-apk/app-release.apk apk/editor-automatico-celular-antigo.apk
       - name: Build faster transcription engine
         run: tool/motor_rapido.sh android/app/src/main/jniLibs/arm64-v8a
-      - name: Build APK for current phones (64-bit)
+      - name: Build APK
         run: |
+          mkdir -p apk
           flutter build apk $BUILD_FLAGS --target-platform android-arm64
           cp build/app/outputs/flutter-apk/app-release.apk apk/editor-automatico.apk
           unzip -l apk/editor-automatico.apk | grep 'lib/'
           unzip -l apk/editor-automatico.apk | grep -q lib/arm64-v8a/libwhisper_rapido.so
-      - name: Pack the small update
-        run: |
-          python3 tool/pacote_atualizacao.py apk "$GITHUB_RUN_NUMBER" "$VERSION" "$BASE" "$(cat NOVIDADES.txt)" \
-            "https://github.com/$GITHUB_REPOSITORY/releases/latest" \
-            arm64-v8a=apk/editor-automatico.apk armeabi-v7a=apk/editor-automatico-celular-antigo.apk
-          cat apk/atualizacao.json
+      # Um arquivo só e sem zip: no celular ele baixa pronto para instalar.
       - name: Upload APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: editor-automatico-apk
-          path: apk/
+          path: apk/editor-automatico.apk
+          archive: false
           if-no-files-found: error
           retention-days: 14
 
@@ -146,21 +141,31 @@ jobs:
 
   publish:
     needs: [build, emulator]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
-          name: editor-automatico-apk
+          name: editor-automatico.apk
           path: apk
+      - name: Pack the small update
+        env:
+          BASE: ${{ needs.build.outputs.base }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          python3 tool/pacote_atualizacao.py apk "$GITHUB_RUN_NUMBER" "$VERSION" "$BASE" "$(cat NOVIDADES.txt)" \
+            "https://github.com/$GITHUB_REPOSITORY/releases/latest" arm64-v8a=apk/editor-automatico.apk
+          cat apk/atualizacao.json
+          ls -l apk
       - name: Publish installer and update
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
-          version=$(python3 -c "import json; print(json.load(open('apk/atualizacao.json'))['versao'])")
-          gh release create "v$version-$GITHUB_RUN_NUMBER" apk/* --target "$GITHUB_SHA" \
-            --title "Editor Automático $version" --notes-file NOVIDADES.txt
+          gh release create "v$VERSION-$GITHUB_RUN_NUMBER" apk/* --target "$GITHUB_SHA" \
+            --title "Editor Automático $VERSION" --notes-file NOVIDADES.txt
