@@ -33,6 +33,7 @@ Aplicativo Flutter Android-first para editar vídeos e narrações com processam
 - “Montar ou cortar”, na tesoura do editor: “Apenas cortes” tira as pausas, e “Montar tudo” faz o que estiver marcado numa lista (cortes, frases repetidas, legenda, zoom e giro, transições, efeitos sonoros). Tudo entra como uma edição só, que um toque em desfazer tira.
 - Zoom, giro e deslize que mudam na hora da fala, sem repetir o mesmo em seguida; transições entre os vídeos; e keyframe, que aparece ao tocar num vídeo.
 - Em Ajustes, cada pessoa pode pôr a própria chave do Gemini, do Google. Com ela, o Gemini escuta a fala no lugar do Whisper e olha fotos do vídeo para dizer onde dar o zoom. Sem ela, o resto funciona igual, e se o Gemini falhar o celular faz o trabalho.
+- “Só áudio” e “Música ou voz” gravam a narração no próprio app (`pages/record_page.dart`, `android_config/VoiceRecorder.kt`): dá para pausar, continuar, ouvir e gravar de novo. A voz vai direto para o arquivo, então o que já foi falado não se perde se o app fechar.
 - Em Ajustes, “Guardar os projetos” põe tudo num arquivo só em Downloads (um .tar comum), que fica no celular mesmo se o app for removido, e “Trazer de volta” recupera os projetos que não estão no app. A chave do Gemini não vai junto.
 - Exportação e compartilhamento do SRT.
 - Aplicação dos cortes planejados, concatenação de vídeo/áudio e queima das legendas no MP4.
@@ -58,7 +59,7 @@ Cada push em `main` que passa em todos os testes vira uma [release](https://gith
 
 Só o código é trocado. Quando muda o Flutter, um plugin, uma fonte ou a parte Android (`android_config/`), a base calculada por `tool/base.sh` muda e o app avisa que é preciso o instalador completo. Uma atualização que não abre três vezes seguidas é descartada, e o app volta para a versão instalada.
 
-Os instaladores são assinados com uma chave de teste, criada a cada montagem. Por isso, instalar um instalador novo exige remover o app antes.
+Os instaladores publicados são assinados sempre com a mesma chave, que fica só no segredo `CHAVE_DO_APP` do GitHub (`senha:arquivo .p12 em base64`); `tool/assinatura.txt` guarda a impressão digital dela, e sem a chave certa nada é publicado. Assim um instalador novo entra por cima do anterior. Quem tem a versão 0.14 ou mais antiga precisa remover o app uma vez: antes, guarde os projetos em Ajustes.
 
 ## Motores
 
