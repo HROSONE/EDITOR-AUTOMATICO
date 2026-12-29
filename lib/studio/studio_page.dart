@@ -45,6 +45,9 @@ class PhonePicker extends StudioPicker {
   Future<PickedFile?> sound() async => (await _pick(FileType.audio, several: false)).firstOrNull;
 }
 
+/// A tela de arquivos do Android abre no último lugar usado, que pode não ter o que a pessoa procura.
+const picturesHint = 'Não achou seus vídeos? Na tela de arquivos, toque nos três risquinhos no alto e escolha “Vídeos” ou “Imagens”.';
+
 enum _Panel { none, cut, caption, volume, place, format }
 
 /// O editor: a prévia em cima, a linha do tempo no meio e os botões embaixo.
@@ -96,7 +99,11 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) return;
+    if (state == AppLifecycleState.resumed) {
+      // O Android ainda copia o que foi escolhido, e um vídeo grande demora.
+      if (_picking) _say('Trazendo o que você escolheu…', stay: true);
+      return;
+    }
     unawaited(_c.player.pause());
     unawaited(_c.flush());
   }
@@ -113,10 +120,10 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
     if (widget.picked.isNotEmpty) await _tell(_c.addClips(widget.picked));
   }
 
-  void _say(String text) {
+  void _say(String text, {bool stay = false}) {
     if (!mounted) return;
     _hush?.cancel();
-    _hush = Timer(Duration(seconds: text.length > 90 ? 8 : 4), () {
+    _hush = stay ? null : Timer(Duration(seconds: text.length > 90 ? 8 : 4), () {
       if (mounted) setState(() => _said = null);
     });
     setState(() => _said = text);
@@ -138,7 +145,9 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
     _picking = true;
     unawaited(_c.player.pause());
     try {
-      return await pick();
+      final picked = await pick();
+      if (mounted) setState(() => _said = null);
+      return picked;
     } on Object {
       _say('Não consegui abrir a galeria. Tente de novo.');
       return null;
@@ -149,12 +158,15 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
 
   Future<void> _addClips() async {
     final picked = await _choose<List<PickedFile>>(widget.picker.pictures);
-    if (picked != null && mounted) await _tell(_c.addClips(picked));
+    if (picked == null || !mounted) return;
+    if (picked.isEmpty) return _say(picturesHint);
+    await _tell(_c.addClips(picked));
   }
 
   Future<void> _addLayer() async {
     final picked = await _choose<List<PickedFile>>(widget.picker.pictures);
-    if (picked == null || picked.isEmpty || !mounted) return;
+    if (picked == null || !mounted) return;
+    if (picked.isEmpty) return _say(picturesHint);
     final before = _c.project.layers.length;
     await _tell(_c.addLayers(picked));
     if (mounted && _c.project.layers.length > before) _say('Arraste a camada em cima do vídeo. Com dois dedos ela cresce.');
