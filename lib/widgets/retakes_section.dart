@@ -76,18 +76,24 @@ class _RetakesSectionState extends State<RetakesSection> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final removed = widget.retakes.where((retake) => retake.removed).length;
+    final styled = widget.retakes.where((retake) => retake.style).toList();
+    final cut = styled.where((retake) => retake.removed).length;
+    final repeats = widget.retakes.length - styled.length;
+    final removed = widget.retakes.where((retake) => retake.removed && !retake.style).length;
     final doubts = widget.retakes.where((retake) => retake.removed && !retake.sure).length;
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Text('Frases repetidas', style: theme.textTheme.titleLarge),
+      Text(styled.isEmpty ? 'Frases repetidas' : 'Trechos tirados', style: theme.textTheme.titleLarge),
       const SizedBox(height: 4),
       Text([
         if (widget.retakes.isEmpty) 'Não achei nenhuma frase falada de novo.',
+        if (cut == 1) 'Tirei 1 trecho pelo seu estilo.',
+        if (cut > 1) 'Tirei $cut trechos pelo seu estilo.',
         if (removed == 1) 'Tirei 1 frase que você falou de novo depois. Ficou a última.',
         if (removed > 1) 'Tirei $removed frases que você falou de novo depois. Ficou sempre a última.',
         if (doubts == 1) removed == 1 ? 'Fiquei na dúvida nela: confira.' : 'Em 1 delas fiquei na dúvida: confira.',
         if (doubts > 1) 'Em $doubts delas fiquei na dúvida: confira.',
-        if (widget.retakes.isNotEmpty && removed == 0) 'Todas foram mantidas.',
+        if (repeats > 0 && removed == 0) styled.isEmpty ? 'Todas foram mantidas.' : 'As repetidas foram mantidas.',
+        if (styled.isNotEmpty && cut == 0) 'O que saiu pelo seu estilo voltou.',
       ].join(' ')),
       const SizedBox(height: 6),
       for (final (index, retake) in widget.retakes.indexed)
@@ -105,8 +111,9 @@ class _RetakesSectionState extends State<RetakesSection> {
               decoration: retake.removed ? TextDecoration.lineThrough : null)),
             subtitle: Text(
               '${formatTenths(retake.range.start)}  '
-              '${!retake.removed ? 'Mantida. Depois vem' : retake.sure ? 'Cortada. Ficou' : 'Cortada na dúvida. Ficou'}: '
-              '“${retake.again}”',
+              '${retake.style ? retake.removed ? 'Tirado pelo seu estilo' : 'Voltou para o vídeo'
+                  : '${!retake.removed ? 'Mantida. Depois vem' : retake.sure ? 'Cortada. Ficou' : 'Cortada na dúvida. Ficou'}: '
+                    '“${retake.again}”'}',
               maxLines: 3, overflow: TextOverflow.ellipsis,
             ),
             trailing: TextButton(

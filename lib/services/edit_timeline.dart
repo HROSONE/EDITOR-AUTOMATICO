@@ -5,6 +5,7 @@ class TimeRange {
   final Duration start;
   final Duration end;
   Duration get duration => end - start;
+  bool contains(Duration at) => at >= start && at < end;
 
   @override
   bool operator ==(Object other) => other is TimeRange && other.start == start && other.end == end;

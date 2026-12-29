@@ -33,6 +33,8 @@ Aplicativo Flutter Android-first para editar vídeos e narrações com processam
 - “Montar ou cortar”, na tesoura do editor: “Apenas cortes” tira as pausas, e “Montar tudo” faz o que estiver marcado numa lista (cortes, frases repetidas, legenda, zoom e giro, transições, efeitos sonoros). Tudo entra como uma edição só, que um toque em desfazer tira.
 - Zoom, giro e deslize que mudam na hora da fala, sem repetir o mesmo em seguida; transições entre os vídeos; e keyframe, que aparece ao tocar num vídeo.
 - Em Ajustes, cada pessoa pode pôr a própria chave do Gemini, do Google. Com ela, o Gemini escuta a fala no lugar do Whisper e olha fotos do vídeo para dizer onde dar o zoom. Sem ela, o resto funciona igual, e se o Gemini falhar o celular faz o trabalho.
+- Também em Ajustes, cada pessoa escreve como são os vídeos dela. No “Montar tudo”, o Gemini lê esse texto e a fala por escrito, com as palavras numeradas, e devolve um plano: o que tirar, o ritmo dos cortes, os movimentos e as transições. O app confere o plano, só corta entre palavras, e cada trecho tirado pode voltar.
+- Cada vídeo tem a sua velocidade, de 0,25 a 4 vezes, com a voz no tom normal.
 - “Só áudio” e “Música ou voz” gravam a narração no próprio app (`pages/record_page.dart`, `android_config/VoiceRecorder.kt`): dá para pausar, continuar, ouvir e gravar de novo. A voz vai direto para o arquivo, então o que já foi falado não se perde se o app fechar.
 - Em Ajustes, “Guardar os projetos” põe tudo num arquivo só em Downloads (um .tar comum), que fica no celular mesmo se o app for removido, e “Trazer de volta” recupera os projetos que não estão no app. A chave do Gemini não vai junto.
 - Exportação e compartilhamento do SRT.
@@ -44,7 +46,7 @@ Aplicativo Flutter Android-first para editar vídeos e narrações com processam
 
 Os arquivos de vídeo e áudio são processados no próprio celular. A internet serve para baixar o modelo de transcrição, os efeitos sonoros e as atualizações.
 
-A exceção é o Gemini, só para quem põe a própria chave e aceita o aviso que aparece antes do primeiro envio. Aí o som da fala e fotos pequenas tiradas do vídeo vão para o Google; o vídeo inteiro não vai. Na chave grátis, o Google pode usar o que recebe para melhorar os produtos dele. Cada um dos dois envios pode ser desligado em Ajustes. A chave fica só no celular, fora da cópia de segurança do Android, e nunca neste repositório.
+A exceção é o Gemini, só para quem põe a própria chave e aceita o aviso que aparece antes do primeiro envio. Aí o som da fala, fotos pequenas tiradas do vídeo, e o texto do estilo com a fala por escrito vão para o Google; o vídeo inteiro não vai. Na chave grátis, o Google pode usar o que recebe para melhorar os produtos dele. Cada um dos três envios pode ser desligado em Ajustes. A chave e o texto do estilo ficam só no celular; a chave fica fora da cópia de segurança do Android, e nunca neste repositório.
 
 ## Ainda precisa ser validado / evoluído
 

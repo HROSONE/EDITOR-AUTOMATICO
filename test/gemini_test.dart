@@ -110,6 +110,16 @@ void main() {
     expect(found[20], (x: .4, y: .2));
   });
 
+  test('uma pergunta com resposta combinada', () async {
+    answer = (_, __) => (200, parts([{'text': '{"ritmo":"rapido"}'}]));
+    expect(await gemini.decide('Como cortar?', {'type': 'OBJECT'}), {'ritmo': 'rapido'});
+    final body = asked.single.body!;
+    expect(jsonEncode(body['contents']), contains('Como cortar?'));
+    expect((body['generationConfig'] as Map)['responseSchema'], {'type': 'OBJECT'});
+    answer = (_, __) => (200, parts([{'text': 'não sei'}]));
+    await expectLater(gemini.decide('Como cortar?', {'type': 'OBJECT'}), throwsA(isA<GeminiProblem>()));
+  });
+
   test('uma resposta que não é o combinado vira aviso, não erro', () async {
     answer = (_, __) => (200, parts([{'text': 'não sei'}]));
     await expectLater(gemini.look([Uint8List(1)]), throwsA(isA<GeminiProblem>()));

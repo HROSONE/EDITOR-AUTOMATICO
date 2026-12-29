@@ -19,6 +19,8 @@ import 'package:editor_automatico/studio/studio_eyes.dart';
 import 'package:editor_automatico/studio/studio_files.dart';
 import 'package:editor_automatico/studio/studio_project.dart';
 import 'package:editor_automatico/studio/studio_render.dart';
+import 'package:editor_automatico/studio/style_plan.dart';
+import 'package:editor_automatico/pages/settings_page.dart';
 import 'package:editor_automatico/widgets/gemini_consent.dart';
 import 'package:flutter/material.dart' hide Focus;
 import 'package:flutter/services.dart';
@@ -67,7 +69,7 @@ class _Ears implements StudioEars {
     ProgressCallback onProgress, {required bool repeatsOnly}) async {
     asked.add(repeatsOnly);
     return Recognition(modelPath: '', measuredWords: true, draft: repeatsOnly, retakes: [
-      Retake(range: range(500, 3500), cues: const [], again: 'de novo', sure: true, removed: true),
+      Retake(range: range(500, 3500), cues: [_said(500, 2500, 'o gato caiu')], again: 'de novo', sure: true, removed: true),
     ], cues: [_cue(500, 2500, 'o gato caiu'), _cue(3500, 5500, 'o gato caiu'), _cue(6500, 7500, 'e a Joana riu')]);
   }
 }
@@ -89,6 +91,23 @@ class _Eyes implements StudioEyes {
   void cancel() {}
 }
 
+/// Responde o plano de mentira e guarda o que recebeu.
+class _Stylist implements StudioStylist {
+  @override
+  Future<String?> style = Future.value(null);
+  Future<StylePlan> Function(StyleScript script)? answer;
+  final read = <String>[];
+
+  @override
+  Future<StylePlan> plan(String style, StyleScript script) {
+    read.add(StylePlan.promptFor(style, script.text));
+    return answer!(script);
+  }
+
+  @override
+  void cancel() {}
+}
+
 StudioMedia _video(String id, int length, {double aspect = 9 / 16}) => StudioMedia(id: id, kind: MediaKind.video,
   file: '$id.mp4', name: id, duration: ms(length), width: (1000 * aspect).round(), height: 1000, hasSound: true);
 
@@ -103,7 +122,7 @@ void main() {
   test('vem como no desenho e mantém junto o que só funciona junto', () {
       const usual = AssemblyStep.usual;
       expect(usual, isNot(contains(AssemblyStep.retakes)));
-      expect(usual, hasLength(6));
+      expect(usual, hasLength(7));
       final none = AssemblyStep.toggle(usual, AssemblyStep.pauses);
       expect(none, isNot(contains(AssemblyStep.pauses)));
       final both = AssemblyStep.toggle(none, AssemblyStep.retakes);
@@ -177,6 +196,7 @@ void main() {
     late Directory folder;
     late _Ears ears;
     late _Eyes eyes;
+    late _Stylist stylist;
     late StudioController c;
     late EffectPack effects;
 
@@ -187,8 +207,8 @@ void main() {
       Directory('${folder.path}/efeitos').createSync();
       File('efeitos/$effectPackFile').copySync('${folder.path}/efeitos/$effectPackFile');
       effects = EffectPack(directory: Directory('${folder.path}/efeitos'));
-      (ears, eyes) = (_Ears(), _Eyes());
-      c = StudioController(StudioFiles(Directory('${folder.path}/p'), HostMediaTools()), const TestVSync(), ears: ears, eyes: eyes);
+      (ears, eyes, stylist) = (_Ears(), _Eyes(), _Stylist());
+      c = StudioController(StudioFiles(Directory('${folder.path}/p'), HostMediaTools()), const TestVSync(), ears: ears, eyes: eyes, stylist: stylist);
       await c.load();
       final picked = <({String path, String name})>[];
       for (final (name, source, seconds) in [('um', 'testsrc2', 8), ('dois', 'smptebars', 5)]) {
@@ -277,6 +297,75 @@ void main() {
       expect(c.project.captions, isFalse);
     });
 
+    String said() => [for (final placed in c.project.placedCues) placed.cue.text].join(' ');
+
+    test('o estilo da pessoa manda nos cortes, e um toque desfaz tudo', skip: skip, () async {
+      const steps = {AssemblyStep.style, AssemblyStep.pauses, AssemblyStep.captions, AssemblyStep.moves, AssemblyStep.joins};
+      String now() => jsonEncode([c.project.clips, c.project.captions]);
+      final before = now();
+      stylist.style = Future.value('Rápido, sem enrolação.');
+      stylist.answer = (script) async => StylePlan.fromJson({'ritmo': 'rapido', 'tirar': [{'de': 4, 'ate': 6}], 'pausas': [],
+        'imagem': 'agitado', 'movimentos': ['punch', 'zoomOut'], 'destaques': [{'palavra': 8, 'movimento': 'punch'}],
+        'transicoes': ['flash']}, script.words.length);
+      expect(await c.assemble(steps, effects), 'Montei o vídeo. Confira e mude o que quiser. Segui o seu estilo e tirei 1 trecho da fala.');
+      expect(stylist.read.single, allOf(contains('Rápido, sem enrolação.'), contains('4:o 5:gato 6:caiu')));
+      expect(ears.asked, everyElement(isFalse));
+      final fast = c.project;
+      expect(fast.clips.first.keep.every((kept) => kept.end <= ms(3400) || kept.start >= ms(5000)), isTrue);
+      expect({for (final move in fast.clips.first.moves) move.kind}, everyElement(isIn([MoveKind.punch, MoveKind.zoomOut])));
+      expect(fast.clips.first.join, JoinKind.flash);
+      c.undo();
+      expect(now(), before);
+      expect(c.project.heard.values.expand((heard) => heard.retakes!).where((retake) => retake.style), isEmpty);
+
+      // Outro estilo, outro vídeo.
+      stylist.style = Future.value('Calmo, com pausas longas, câmera parada.');
+      stylist.answer = (script) async => StylePlan.fromJson({'ritmo': 'semCortes', 'tirar': [], 'pausas': [], 'imagem': 'parado',
+        'movimentos': [], 'destaques': [], 'transicoes': []}, script.words.length);
+      expect(await c.assemble(steps, effects), contains('Segui o seu estilo.'));
+      expect(c.project.duration, greaterThan(fast.duration * 1.5));
+      expect([for (final clip in c.project.clips) ...clip.moves], isEmpty);
+      expect(c.project.clips.first.join, isNull);
+    });
+
+    test('montar de novo com outro estilo traz de volta o começo que tinha saído', skip: skip, () async {
+      const steps = {AssemblyStep.style, AssemblyStep.pauses, AssemblyStep.captions};
+      stylist.style = Future.value('x');
+      Map<String, Object?> plan(List<Object?> gone) => {'ritmo': 'normal', 'tirar': gone, 'pausas': [], 'imagem': 'normal',
+        'movimentos': [], 'destaques': [], 'transicoes': []};
+      stylist.answer = (script) async => StylePlan.fromJson(plan([{'de': 1, 'ate': 3}]), script.words.length);
+      await c.assemble(steps, effects);
+      final short = said();
+      expect(c.project.clips.first.keep.first.start, greaterThan(ms(2500)));
+      stylist.answer = (script) async => StylePlan.fromJson(plan([]), script.words.length);
+      await c.assemble(steps, effects);
+      expect(c.project.clips.first.keep.first.start, lessThan(ms(600)));
+      expect(said().length, greaterThan(short.length));
+    });
+
+    test('sem o Gemini, monta do jeito de sempre e avisa', skip: skip, () async {
+      const steps = {AssemblyStep.pauses, AssemblyStep.captions, AssemblyStep.moves, AssemblyStep.joins};
+      await c.assemble(steps, effects);
+      String now() => jsonEncode([for (final clip in c.project.clips) [clip.keep.length, clip.duration.inMilliseconds,
+        for (final move in clip.moves) move.kind.name, clip.join?.name]]);
+      final usual = now();
+      c.undo();
+      // Marcado, mas sem texto ou sem chave: igual a hoje, sem recado.
+      expect(await c.assemble({...steps, AssemblyStep.style}, effects), 'Montei o vídeo. Confira e mude o que quiser.');
+      expect(now(), usual);
+      expect(stylist.read, isEmpty);
+      c.undo();
+      stylist.style = Future.value('x');
+      stylist.answer = (_) async => throw const GeminiProblem('O Gemini não respondeu.');
+      expect(await c.assemble({...steps, AssemblyStep.style}, effects), contains('O Gemini não respondeu. Montei do jeito de sempre.'));
+      expect(now(), usual);
+      c.undo();
+      // Um plano que tiraria tudo não esvazia o vídeo.
+      stylist.answer = (script) async => StylePlan(gone: {for (var i = 1; i <= script.words.length; i++) i});
+      expect(await c.assemble({...steps, AssemblyStep.style}, effects), contains('nada da fala ficaria'));
+      expect(said(), isNotEmpty);
+    });
+
     test('cancelar não mexe no vídeo', skip: skip, () async {
       final before = jsonEncode(c.project.clips);
       eyes.open = Future.delayed(ms(300), () => true);
@@ -307,10 +396,10 @@ void main() {
         await tester.pump(const Duration(milliseconds: 60));
       }
     }
-    void saveKey({bool? sound, bool? pictures}) {
-      Directory('${folder.path}/no_backup').createSync();
+    void saveKey({bool? sound, bool? pictures, bool? style}) {
+      Directory('${folder.path}/no_backup').createSync(recursive: true);
       File('${folder.path}/no_backup/gemini.json')
-          .writeAsStringSync(jsonEncode({'key': 'chave-de-mentira', 'sound': sound, 'pictures': pictures}));
+          .writeAsStringSync(jsonEncode({'key': 'chave-de-mentira', 'sound': sound, 'pictures': pictures, 'style': style}));
     }
     Future<Object? Function()> open(WidgetTester tester, Future<Object?> Function(BuildContext) show) async {
       Object? result = 'aberta';
@@ -330,9 +419,10 @@ void main() {
       final list = find.descendant(of: find.byType(AssemblySheet), matching: find.byType(Scrollable));
       Future<void> down() => tester.drag(list, const Offset(0, -400)).then((_) => tester.pump());
       var result = await open(tester, show);
-      await tester.tap(find.text('Transições'));
+      expect(find.text('Toque para escrever como são os seus vídeos'), findsOneWidget);
       await tester.tap(find.text('Tirar frases repetidas'));
       await down();
+      await tester.tap(find.text('Transições'));
       expect(find.text('Toque para pôr a sua chave do Gemini'), findsOneWidget);
       await tester.tap(find.text('Enxergar o vídeo'));
       await settle(tester);
@@ -353,6 +443,53 @@ void main() {
       await settle(tester);
       expect((result()! as Set).difference(chosen), {AssemblyStep.eyes});
       expect((result()! as Set).contains(AssemblyStep.joins), isFalse);
+    });
+
+    testWidgets('a pessoa escreve o estilo dela e ele fica guardado', (tester) async {
+      tester.view.physicalSize = const Size(1080, 4200);
+      tester.view.devicePixelRatio = 3;
+      addTearDown(tester.view.reset);
+      Future<Object?> page(BuildContext context) => Navigator.of(context).push(MaterialPageRoute<Object>(builder: (_) => const SettingsPage()));
+      await open(tester, page);
+      final field = find.ancestor(of: find.textContaining('Exemplo: meus vídeos'), matching: find.byType(TextField));
+      expect(field, findsOneWidget);
+      expect(find.textContaining('ponha a sua chave do Gemini aqui em cima'), findsOneWidget);
+      await tester.enterText(field, 'Rápido e com suspense.');
+      await settle(tester);
+      expect(await tester.runAsync(VideoStyle.load), 'Rápido e com suspense.');
+      await tester.pageBack();
+      await settle(tester);
+      saveKey();
+      // Quem já tinha a lista guardada recebe o estilo marcado.
+      await (await SharedPreferences.getInstance()).setStringList('assembly_steps', ['pauses']);
+      await open(tester, page);
+      expect(find.text('Rápido e com suspense.'), findsOneWidget);
+      expect(find.text('Seguir o meu estilo'), findsOneWidget);
+      await tester.pageBack();
+      await settle(tester);
+      Future<Object?> list(BuildContext context) => showModalBottomSheet<Set<AssemblyStep>>(context: context,
+        isScrollControlled: true, builder: (_) => const AssemblySheet());
+      var result = await open(tester, list);
+      await tester.tap(find.text('Seguir o meu estilo'));
+      await tester.tap(find.text('Montar meu vídeo'));
+      await settle(tester);
+      expect(result(), {AssemblyStep.pauses});
+      result = await open(tester, list);
+      await tester.tap(find.text('Seguir o meu estilo'));
+      await tester.tap(find.text('Montar meu vídeo'));
+      await settle(tester);
+      expect(result(), {AssemblyStep.style, AssemblyStep.pauses});
+    });
+
+    testWidgets('avisa que o texto e a fala vão para o Google', (tester) async {
+      saveKey(sound: true, pictures: true);
+      final result = await open(tester, (context) => askGemini(context, GeminiUse.style));
+      expect(find.textContaining('por escrito'), findsWidgets);
+      await tester.tap(find.text('Montar do jeito de sempre'));
+      await settle(tester);
+      expect(result(), isTrue);
+      expect((jsonDecode(File('${folder.path}/no_backup/gemini.json').readAsStringSync()) as Map)['style'], isFalse);
+      expect(await tester.runAsync(() => GeminiStylist().style), isNull);
     });
 
     testWidgets('avisa antes do primeiro envio, e só do que falta responder', (tester) async {

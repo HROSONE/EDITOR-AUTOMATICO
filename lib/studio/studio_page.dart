@@ -23,6 +23,7 @@ import '../services/gallery.dart';
 import 'studio_controller.dart';
 import 'studio_ears.dart';
 import 'studio_eyes.dart';
+import 'style_plan.dart';
 import 'studio_files.dart';
 import 'studio_panels.dart';
 import 'studio_project.dart';
@@ -261,7 +262,12 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
     final steps = await showModalBottomSheet<Set<AssemblyStep>>(context: context, backgroundColor: Palette.surface,
       showDragHandle: true, isScrollControlled: true, builder: (_) => const AssemblySheet());
     if (steps == null || !mounted) return;
-    final listens = steps.contains(AssemblyStep.captions) || steps.contains(AssemblyStep.retakes);
+    final wants = steps.contains(AssemblyStep.style) && steps.any(AssemblyStep.styled.contains) &&
+        (await VideoStyle.load()).isNotEmpty;
+    if (!mounted || wants && !await askGemini(context, GeminiUse.style)) return;
+    final styled = wants && await _c.stylist.style != null;
+    if (!mounted) return;
+    final listens = styled || steps.contains(AssemblyStep.captions) || steps.contains(AssemblyStep.retakes);
     if (listens && !await askGemini(context, GeminiUse.sound) || !mounted) return;
     if (steps.contains(AssemblyStep.eyes) && !await askGemini(context, GeminiUse.pictures) || !mounted) return;
     _close();

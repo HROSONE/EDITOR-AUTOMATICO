@@ -26,7 +26,7 @@ void main() {
   final a = MainClip(id: 'a', media: 'v', keep: [range(1000, 2000), range(3000, 4000)]);
 
   test('o pedaço encolhe ou estica, e o que vem depois acompanha', () {
-    final project = StudioProject(media: {'v': media('v', 9000)}, clips: [a.withSpeed(2) as MainClip, a.copyWith(id: 'b')]);
+    final project = StudioProject(media: {'v': media('v', 9000)}, clips: [a.withSpeed(2), a.copyWith(id: 'b')]);
     expect(project.clips.first.duration, ms(1000));
     expect(project.startOf(project.clips.last), ms(1000));
     expect(project.duration, ms(3000));
@@ -49,7 +49,7 @@ void main() {
   test('a legenda acompanha', () {
     final heard = [cue(1200, 1800, 'um'), cue(3200, 3800, 'dois')];
     StudioProject at(double speed) => StudioProject(captions: true, media: {'v': media('v', 9000)},
-      clips: [a.withSpeed(speed) as MainClip],
+      clips: [a.withSpeed(speed)],
       heard: {'v': Narration(speech: const [], pace: CutPace.normal, cues: heard,
         timeline: EditTimeline.fromSpeech(sourceDuration: ms(9000), speechRanges: [range(1000, 2000), range(3000, 4000)]))});
     final normal = at(1).placedCues, fast = at(2).placedCues;
@@ -61,7 +61,7 @@ void main() {
   });
 
   test('guarda, lê e abre projeto antigo', () {
-    final project = StudioProject(media: {'v': media('v', 9000)}, clips: [a.withSpeed(1.5) as MainClip],
+    final project = StudioProject(media: {'v': media('v', 9000)}, clips: [a.withSpeed(1.5)],
       layers: [LayerItem(id: 'l', media: 'v', keep: [range(0, 2000)], start: ms(100), speed: 0.5)]);
     final saved = StudioProject.fromJson(jsonDecode(jsonEncode(project.toJson())) as Map<String, dynamic>);
     expect([saved.clips.single.speed, saved.layers.single.speed], [1.5, 0.5]);

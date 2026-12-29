@@ -7,7 +7,10 @@ enum GeminiUse {
   sound('Usar o Gemini para escutar?',
     'O som da sua fala vai para o Google, que escuta bem mais rápido que o celular.', 'Escutar só no celular'),
   pictures('Usar o Gemini para enxergar o vídeo?',
-    'Algumas fotos tiradas do seu vídeo vão para o Google, que diz onde está o assunto para o zoom ir nele.', 'Zoom sempre no meio');
+    'Algumas fotos tiradas do seu vídeo vão para o Google, que diz onde está o assunto para o zoom ir nele.', 'Zoom sempre no meio'),
+  style('Usar o Gemini para seguir o seu estilo?',
+    'O texto que você escreveu sobre o seu estilo e tudo o que foi falado neste vídeo, por escrito, vão para o Google. '
+        'É ele que decide onde cortar e onde pôr zoom e transição.', 'Montar do jeito de sempre');
 
   const GeminiUse(this.question, this.text, this.no);
   final String question;
@@ -21,7 +24,11 @@ enum GeminiUse {
 /// Devolve falso se ela fechou sem escolher: aí o trabalho não começa.
 Future<bool> askGemini(BuildContext context, GeminiUse use) async {
   final settings = await GeminiSettings.load();
-  final known = use == GeminiUse.sound ? settings.sound : settings.pictures;
+  final known = switch (use) {
+    GeminiUse.sound => settings.sound,
+    GeminiUse.pictures => settings.pictures,
+    GeminiUse.style => settings.style,
+  };
   if (!settings.hasKey || known != null || !context.mounted) return true;
   final answer = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
     title: Text(use.question),
@@ -34,7 +41,11 @@ Future<bool> askGemini(BuildContext context, GeminiUse use) async {
     ]));
   if (answer == null) return false;
   final now = await GeminiSettings.load();
-  await (use == GeminiUse.sound ? now.copyWith(sound: answer) : now.copyWith(pictures: answer)).save();
+  await switch (use) {
+    GeminiUse.sound => now.copyWith(sound: answer),
+    GeminiUse.pictures => now.copyWith(pictures: answer),
+    GeminiUse.style => now.copyWith(style: answer),
+  }.save();
   return true;
 }
 

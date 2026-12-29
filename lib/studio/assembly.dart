@@ -9,6 +9,7 @@ import 'studio_project.dart';
 
 /// O que “Montar tudo” pode fazer, na ordem da lista de marcar.
 enum AssemblyStep {
+  style('Seguir o meu estilo', 'A IA corta do jeito que você escreveu'),
   pauses('Cortar as pausas', 'Tira o silêncio e as respirações'),
   retakes('Tirar frases repetidas', 'Demora mais, o app escuta tudo'),
   captions('Legenda', 'Sai da sua fala, na hora certa'),
@@ -21,7 +22,10 @@ enum AssemblyStep {
   final String title;
   final String text;
 
-  static const usual = {pauses, captions, moves, joins, effects, eyes};
+  /// O que o estilo da pessoa muda.
+  static const styled = {pauses, moves, joins};
+
+  static const usual = {style, pauses, captions, moves, joins, effects, eyes};
 
   /// Marca ou desmarca [step] e o que só funciona junto com ele.
   static Set<AssemblyStep> toggle(Set<AssemblyStep> chosen, AssemblyStep step) {

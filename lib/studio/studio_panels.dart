@@ -107,8 +107,8 @@ class CutPanel extends StatelessWidget {
         FilledButton.icon(
           onPressed: () => onTell(c.cutPauses(items)), icon: const Icon(Icons.content_cut), label: const Text('Cortar as pausas')),
       const SizedBox(height: 14),
-      ChoiceRow<CutPace>(title: 'Ritmo', values: CutPace.values, selected: c.pace, label: (pace) => pace.label,
-        description: c.pace.description, onChanged: (pace) => c.setPace(pace, items)),
+      ChoiceRow<CutPace>(title: 'Ritmo', values: CutPace.values, selected: c.paceOf(items), label: (pace) => pace.label,
+        description: c.paceOf(items).description, onChanged: (pace) => c.setPace(pace, items)),
       const SizedBox(height: 18),
       if (!allHeard) ...[
         OutlinedButton.icon(onPressed: c.search != null ? null : () => onTell(askThenHear(context, () => c.cutRetakes(items))),
