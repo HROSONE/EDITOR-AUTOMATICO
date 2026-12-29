@@ -5,12 +5,26 @@ on:
 permissions:
   contents: read
 jobs:
+  # Só diz se o segredo está lá e se é a chave certa. Nunca mostra o conteúdo.
+  chave:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          CHAVE: ${{ secrets.CHAVE_DO_APP }}
+        run: |
+          [ -n "$CHAVE" ] || { echo "CHAVE: falta"; exit 0; }
+          CHAVE=$(printf %s "$CHAVE" | tr -d '[:space:]')
+          export SENHA=${CHAVE%%:*}; echo "::add-mask::$SENHA"
+          printf %s "${CHAVE#*:}" | base64 -d > "$RUNNER_TEMP/c.p12" || { echo "CHAVE: incompleta"; exit 1; }
+          got=$(keytool -list -v -alias editor -keystore "$RUNNER_TEMP/c.p12" -storepass:env SENHA 2> /dev/null | sed -n 's/.*SHA256: //p' | tr -d ':[:space:]' | tr A-F a-f)
+          [ "$got" = "$(cat tool/assinatura.txt)" ] && echo "CHAVE: certa" || { echo "CHAVE: errada"; exit 1; }
   efeitos:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        parte: [gravar]
+        parte: [troca]
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -18,18 +32,40 @@ jobs:
         with: {distribution: temurin, java-version: "17"}
       - uses: subosito/flutter-action@v2
         with: {channel: stable, flutter-version: 3.47.9, cache: true}
-      - name: Build
-        timeout-minutes: 13
+      # Uma chave descartável, no mesmo formato e com a mesma leitura do segredo de verdade.
+      - name: Throwaway signing key
         run: |
-          flutter create . --platforms=android --project-name editor_automatico > /dev/null
-          python3 tool/preparar_android.py b633265c216ee03c7
-          flutter pub get --enforce-lockfile > /dev/null
-          sed -i "s/'arm64-v8a', 'armeabi-v7a'/'x86_64'/" ~/.pub-cache/hosted/pub.dev/whisper_cpp_flutter_plus-0.5.1/android/build.gradle
-          flutter build apk --release --no-tree-shake-icons --target-platform android-x64 --build-number=2 \
-            --dart-define=APP_BUILD=2 --dart-define=APP_VERSION=t2 --dart-define=APP_BASE=b633265c216ee03c7 \
-            --dart-define=GEMINI_URL=http://10.0.2.2:8123/v1beta \
-            --dart-define=EFFECTS_URL=https://raw.githubusercontent.com/HROSONE/EDITOR-AUTOMATICO/${{ github.sha }}/efeitos/pacote-1.bin
-          mkdir -p /tmp/t/telas; cp build/app/outputs/flutter-apk/app-release.apk /tmp/t/editor-automatico.apk
+          export SENHA=$(openssl rand -hex 20)
+          keytool -genkeypair -alias editor -keyalg RSA -keysize 2048 -validity 9000 -storetype PKCS12 -keystore /tmp/t.p12 -storepass:env SENHA -keypass:env SENHA -dname "CN=Teste" 2> /dev/null
+          CHAVE="$SENHA:$(base64 -w 64 /tmp/t.p12)
+          "
+          CHAVE=$(printf %s "$CHAVE" | tr -d '[:space:]')
+          senha=${CHAVE%%:*}
+          printf %s "${CHAVE#*:}" | base64 -d > "$RUNNER_TEMP/chave.p12"
+          echo "CHAVE_ARQUIVO=$RUNNER_TEMP/chave.p12" >> "$GITHUB_ENV"
+          echo "CHAVE_SENHA=$senha" >> "$GITHUB_ENV"
+      - name: Build
+        timeout-minutes: 35
+        run: |
+          mkdir -p /tmp/t/telas
+          build() { # build <número> <nome>
+            base=$(cat tool/base_publicada.txt)
+            flutter create . --platforms=android --project-name editor_automatico > /dev/null
+            git checkout pubspec.lock
+            [ "$(tool/base.sh 3.47.9)" = "$base" ]
+            python3 tool/preparar_android.py "$base"
+            flutter pub get --enforce-lockfile > /dev/null
+            sed -i "s/'arm64-v8a', 'armeabi-v7a'/'x86_64'/" ~/.pub-cache/hosted/pub.dev/whisper_cpp_flutter_plus-0.5.1/android/build.gradle
+            flutter build apk --release --no-tree-shake-icons --target-platform android-x64 --build-number=$1 \
+              --dart-define=APP_BUILD=$1 --dart-define=APP_VERSION=teste-$1 --dart-define=APP_BASE=$base \
+              --dart-define=UPDATE_URL=http://10.0.2.2:8000/atualizacao.json
+            cp build/app/outputs/flutter-apk/app-release.apk /tmp/t/$2.apk
+          }
+          build 2 novo
+          rm -rf android; build 3 novo2
+          git fetch -q --depth 1 origin main; git worktree add -q /tmp/antiga FETCH_HEAD
+          (cd /tmp/antiga; unset CHAVE_ARQUIVO CHAVE_SENHA; build 1 antigo)
+          python3 tool/pacote_atualizacao.py /tmp/t/pacote 2 0.15.0 "$(cat tool/base_publicada.txt)" "$(cat NOVIDADES.txt)" https://github.com x86_64=/tmp/t/novo.apk
           which ffmpeg || sudo apt-get install -yq ffmpeg > /dev/null
           for v in "um ilha0 0x305070 22 testsrc2" "dois raio0 0x703040 16 smptehdbars"; do
             set -- $v
@@ -51,7 +87,7 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot-save
           script: |
-            touch /tmp/t/gemini.txt; python3 -u tool/ponta/gemini_de_mentira.py /tmp/t/gemini.txt > /tmp/t/servidor.txt 2>&1 & python3 -u tool/ponta/${{ matrix.parte }}.py /tmp/t
+            python3 -m http.server 8000 -d /tmp/t/pacote > /tmp/t/servidor.txt 2>&1 & python3 -u tool/ponta/${{ matrix.parte }}.py /tmp/t
       - name: Pictures in the log
         if: always()
         run: |

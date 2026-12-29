@@ -46,6 +46,8 @@ jobs:
             echo "Sem a chave fixa: este instalador serve só para teste."
             exit 0
           fi
+          # Colar pelo celular pode pôr espaço ou quebra de linha no meio.
+          CHAVE=$(printf %s "$CHAVE" | tr -d '[:space:]')
           senha=${CHAVE%%:*}
           echo "::add-mask::$senha"
           umask 077
