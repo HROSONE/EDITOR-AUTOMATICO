@@ -242,7 +242,7 @@ def antigo():
     install('novo'); launch(); time.sleep(5); photo('inicio'); print(shown()); assert find('Criar vídeo'), 'não abriu a versão nova'
     tap('narracao teste'); assert wait('Tinha .* e ficou com', 20) == before; ok('a narração antiga abriu igual'); back(); time.sleep(2)
     tap('video_teste'); tap('Gerar legendas automaticamente'); wait(r'\d+ legendas'); assert [x for x in shown() if re.search(r'legendas$|cortes$|a menos$', x)] == count and project() == old; ok('o vídeo antigo abriu igual')
-    tap('Aplicar cortes', scroll=True); wait('Vídeo final', 300, err); ok('o vídeo antigo fica pronto na versão nova')
+    tap('Aplicar cortes', scroll=True); time.sleep(20); seen('Vídeo final', 60); ok('o vídeo antigo fica pronto na versão nova')
     res = sh(f'find /data/data/{app}/files/automatic_editor -name "*.ass" | xargs grep PlayRes'); print(res)
     x, y = (int(re.search(f'PlayRes{k}: *(\\d+)', res)[1]) for k in 'XY'); assert x < y, 'a legenda saiu na medida de vídeo deitado'; ok('legenda na medida do vídeo em pé')
     print(adb('logcat', '-d', '-s', 'flutter')[-3000:]); photo('antigo-pronto'); back(); back(); time.sleep(2)
