@@ -153,7 +153,7 @@ def key(text):
     if 'mInputShown=true' in sh('dumpsys input_method'): back()
     tap('Salvar chave', scroll=True)
 key('chave-errada'); wait('.*não aceitou a chave', 30); photo('09-chave-errada'); ok('avisa quando a chave está errada')
-key('chave-de-teste-1234'); wait('Chave salva e funcionando', 30); photo('10-chave-salva'); print(shown()); ok('chave salva')
+key('chave-de-teste-1234'); wait('.*Chave salva e funcionando', 30); photo('10-chave-salva'); print(shown()); ok('chave salva')
 back(); wait('.*Compartilhar app', 30)
 print(sh(f'ls -l /data/data/{app}/no_backup; ls -R /data/data/{app} | grep -i gemini'))
 assert not any('chave-de-teste' in l and ' flutter ' in l for l in adb('logcat', '-d').splitlines()), 'a chave apareceu no registro'
