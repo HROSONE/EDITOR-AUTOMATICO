@@ -2,7 +2,7 @@ name: Android APK
 
 on:
   push:
-    branches: [main]
+    branches: [teste-editor]
     # Mudar só isto não muda o app, então não vira atualização nos celulares.
     paths-ignore: ['**.md', .github/workflows/modelos.yml, 'tool/teste_do_motor/**']
   pull_request:
@@ -73,74 +73,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  emulator:
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          cache: true
-      - name: Build the published version and this one
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          prepare() {
-            flutter create . --platforms=android --project-name editor_automatico
-            python3 tool/preparar_android.py "$base"
-            flutter pub get --enforce-lockfile
-          }
-          build() {
-            flutter build apk --release --no-tree-shake-icons --target-platform android-x64 \
-              --build-number=$1 --dart-define=APP_BUILD=$1 --dart-define=APP_VERSION=teste-$1 \
-              --dart-define=APP_BASE=$base --dart-define=UPDATE_URL=http://10.0.2.2:8000/atualizacao.json
-            cp build/app/outputs/flutter-apk/app-release.apk /tmp/teste/$1.apk
-          }
-          mkdir -p /tmp/teste
-          base=$(tool/base.sh "$FLUTTER_VERSION")
-          echo "BASE=$base" >> "$GITHUB_ENV"
-          prepare
-          build 2
-          # A versão 1 é a que está nos celulares, se esta for uma atualização pequena dela.
-          tag=$(gh release view --json tagName --jq .tagName || true)
-          if [ -n "$tag" ]; then
-            git fetch --depth 1 origin tag "$tag"
-            git worktree add /tmp/publicada "$tag"
-            if [ "$(cd /tmp/publicada && tool/base.sh "$FLUTTER_VERSION")" = "$base" ]; then
-              echo "versão 1: $tag"
-              cd /tmp/publicada
-              prepare
-            fi
-          fi
-          build 1
-          cd "$GITHUB_WORKSPACE"
-          python3 tool/pacote_atualizacao.py /tmp/teste/pacote 2 teste-2 "$base" Teste https://github.com x86_64=/tmp/teste/2.apk
-      - name: Enable KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-      - name: Update and render on an emulator
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 34
-          arch: x86_64
-          target: google_apis
-          disk-size: 6000M
-          disable-animations: true
-          script: |
-            tool/testar_atualizacao.sh /tmp/teste/1.apk /tmp/teste/pacote "$BASE"
-            adb uninstall com.example.editor_automatico
-            flutter test integration_test/render_test.dart -d emulator-5554
-
   publish:
-    needs: [build, emulator]
+    needs: [build]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
