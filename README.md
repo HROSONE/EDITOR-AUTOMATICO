@@ -2,13 +2,13 @@
 
 Aplicativo Flutter Android-first para editar vídeos e narrações com processamento local.
 
-## Estado atual — versão 0.9.0
+## Estado atual — versão 0.10.0
 
 - Importação de vídeo e cópia para armazenamento privado.
 - Narração em áudio: corte automático das pausas ao abrir, com o áudio pronto para ouvir, salvar ou compartilhar em M4A (`narration_service.dart`).
 - Transcrição da narração para copiar, por frase ou por palavra, com os tempos do áudio já cortado.
-- Frases faladas de novo: o app acha pelo som onde a pessoa recomeçou, confere pelo texto e deixa só a última (`sound_print.dart`, `retakes.dart`). Cada uma aparece na lista, com o que saiu e o que ficou, e volta com um toque. Na dúvida também sai, e a lista avisa em quais foi assim.
-- Cada momento da fala é escutado uma vez só: as pausas compridas encolhem, e a fala vai junta em pedaços de até 28,5 s, porque o Whisper cobra 30 s inteiros por qualquer pedaço (`listening.dart`).
+- Frases faladas de novo: o app compara o texto de cada frase com o que vem depois dela, mesmo com palavras trocadas ou sem pausa no meio, e deixa só a última vez (`retakes.dart`). O som ajuda a separar uma vez da outra (`sound_print.dart`). Cada uma aparece na lista, com o que saiu e o que ficou, e volta com um toque. Na dúvida também sai, e a lista avisa em quais foi assim.
+- Cada momento da fala é escutado uma vez só: as pausas compridas encolhem, e as frases vão juntas em pedaços de até 28,5 s, porque o Whisper cobra 30 s inteiros por qualquer pedaço. Duas frases vizinhas nunca vão no mesmo pedaço, porque ele engole uma quando elas são parecidas (`listening.dart`).
 - Lista de projetos persistida localmente.
 - Reprodução, pausa e navegação pela duração do vídeo.
 - Extração de áudio para WAV mono 16 kHz usando FFmpeg.
