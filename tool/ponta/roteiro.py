@@ -179,7 +179,9 @@ def novo():
     tap('Criar legenda', scroll=True); t = time.time(); time.sleep(5); photo('escutando'); wait('Jeito de aparecer', 1200, err); ok(f'legenda em {time.time()-t:.0f} s'); time.sleep(3); photo('legenda')
     p = studio(); print(json.dumps(p, ensure_ascii=False)[:3000]); panel_done()
     # Uma imagem por cima.
-    tap('Camada$'); wait('camada.*', 40); tap('camada.*'); until(lambda: len(studio()['layers']) == 1, 60, 'a camada entrou'); time.sleep(3); photo('camada'); ok('camada por cima'); loose(); time.sleep(1); photo('tudo')
+    tap('Camada$'); wait('Show roots', 40); time.sleep(3)
+    if not find('camada.*'): tap('Show roots'); tap('Recent$'); time.sleep(3)
+    tap('camada.*'); until(lambda: len(studio()['layers']) == 1, 60, 'a camada entrou'); time.sleep(3); photo('camada'); ok('camada por cima'); loose(); time.sleep(1); photo('tudo')
     p = studio(); total = sum(length(c['keep']) for c in p['clips']); file = export(); got = seconds(file) * 1000
     print('plano', total, 'pronto', got); assert abs(got - total) < 120; ok('o vídeo pronto tem o tamanho certo')
     size = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', file], capture_output=True, text=True).stdout.strip().split(',')
