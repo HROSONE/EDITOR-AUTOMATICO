@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import '../services/project_covers.dart';
 import '../services/project_store.dart';
 import '../services/speech_engine.dart';
+import '../services/voice_recorder.dart';
 import '../studio/media_tools.dart';
 import '../studio/palette.dart';
 import '../studio/studio_files.dart';
@@ -17,11 +18,14 @@ import '../studio/studio_project.dart';
 import '../widgets/share_app_sheet.dart';
 import '../widgets/update_banner.dart';
 import 'narration_page.dart';
+import 'record_page.dart';
 import 'settings_page.dart';
 import 'video_editor_page.dart';
 
 class EditorHomePage extends StatefulWidget {
-  const EditorHomePage({super.key, this.picker = const PhonePicker(), this.tools});
+  const EditorHomePage({super.key, this.picker = const PhonePicker(), this.tools,
+    this.microphone = const PhoneMicrophone()});
+  final Microphone microphone;
   final StudioPicker picker;
   final MediaTools? tools;
 
@@ -142,8 +146,28 @@ class _EditorHomePageState extends State<EditorHomePage> {
 
   Future<void> _createAudio() async {
     if (_busy != _Busy.none) return;
+    final record = await showModalBottomSheet<bool>(
+      context: context, backgroundColor: Palette.surface, showDragHandle: true, isScrollControlled: true,
+      builder: (context) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        ListTile(leading: const Icon(Icons.mic, color: Palette.red, size: 30), title: const Text('Gravar agora'),
+          subtitle: const Text('Você fala, e depois o app corta as pausas e tira as frases repetidas.'),
+          onTap: () => Navigator.pop(context, true)),
+        ListTile(leading: const Icon(Icons.graphic_eq, color: Palette.voice, size: 30), title: const Text('Escolher um áudio'),
+          subtitle: const Text('Uma gravação que já está no celular.'),
+          onTap: () => Navigator.pop(context, false)),
+        const SizedBox(height: 12),
+      ])));
+    if (record == null || !mounted) return;
     setState(() { _busy = _Busy.audio; _error = null; });
     try {
+      if (record) {
+        final recorded = await recordVoice(context, _tools, microphone: widget.microphone);
+        if (recorded == null) return;
+        final project = await _keepAudio(File(recorded.file.path), recorded.file.name, 'm4a');
+        await recorded.take.discard();
+        if (mounted) await _open(project);
+        return;
+      }
       final result = await FilePicker.platform.pickFiles(type: FileType.audio, allowMultiple: false, withData: false);
       if (result == null || result.files.isEmpty) {
         // A tela de arquivos do Android abre nos recentes, que muitas vezes não mostram áudio.
@@ -162,21 +186,25 @@ class _EditorHomePageState extends State<EditorHomePage> {
       }
       final source = File(sourcePath);
       if (!await source.exists()) throw const FileSystemException('O arquivo selecionado não existe.');
-      final appDir = await getApplicationDocumentsDirectory();
-      final folder = Directory('${appDir.path}/audios');
-      await folder.create(recursive: true);
-      final ext = (picked.extension ?? '').toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
-      final id = DateTime.now().microsecondsSinceEpoch.toString();
-      final destination = File('${folder.path}/$id.${ext.isNotEmpty ? ext : 'm4a'}');
-      await source.copy(destination.path);
-      final project = VideoProject(id: id, title: picked.name, path: destination.path, addedAt: DateTime.now(), isAudio: true);
-      await _add(project);
+      final project = await _keepAudio(source, picked.name, picked.extension ?? '');
       if (mounted) await _open(project);
     } on Object catch (error) {
       if (mounted) setState(() => _error = 'Não foi possível importar o áudio: $error');
     } finally {
       if (mounted) setState(() => _busy = _Busy.none);
     }
+  }
+
+  Future<VideoProject> _keepAudio(File source, String name, String extension) async {
+    final folder = Directory('${(await getApplicationDocumentsDirectory()).path}/audios');
+    await folder.create(recursive: true);
+    final ext = extension.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+    final id = DateTime.now().microsecondsSinceEpoch.toString();
+    final destination = File('${folder.path}/$id.${ext.isNotEmpty ? ext : 'm4a'}');
+    await source.copy(destination.path);
+    final project = VideoProject(id: id, title: name, path: destination.path, addedAt: DateTime.now(), isAudio: true);
+    await _add(project);
+    return project;
   }
 
   Future<void> _open(VideoProject project, {List<PickedFile> picked = const []}) async {
@@ -288,7 +316,7 @@ class _EditorHomePageState extends State<EditorHomePage> {
             busy: _busy == _Busy.video, onTap: _busy == _Busy.none ? _createVideo : null)),
           const SizedBox(width: 12),
           Expanded(child: _Square(icon: Icons.graphic_eq, title: 'Só áudio',
-            text: 'Narração pronta, sem pausas', color: Palette.paper, ink: Palette.navy,
+            text: 'Grave ou escolha uma narração', color: Palette.paper, ink: Palette.navy,
             busy: _busy == _Busy.audio, onTap: _busy == _Busy.none ? _createAudio : null)),
         ]),
         const SizedBox(height: 12),

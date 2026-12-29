@@ -24,5 +24,13 @@ class DeviceBridge {
   /// Fecha e abre o app de novo, para a atualização baixada entrar em uso.
   static Future<bool> restart() async => await _call<bool>('reiniciar') ?? false;
 
+  /// Grava a voz no fim do arquivo. Responde "gravando", "negada" ou "falhou".
+  static Future<String?> startRecording(String path) => _call<String>('gravar', path);
+  static Future<void> stopRecording() => _call<void>('pararGravacao');
+  static Future<int?> recordingLevel() => _call<int>('alturaDaVoz');
+
+  /// A página do app nos ajustes do Android, onde ficam as permissões.
+  static Future<bool> openAppSettings() async => await _call<bool>('abrirPermissoes') ?? false;
+
   static Future<bool> openUrl(String url) async => await _call<bool>('abrirPagina', url) ?? false;
 }

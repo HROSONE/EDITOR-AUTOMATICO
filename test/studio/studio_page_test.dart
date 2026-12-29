@@ -239,7 +239,7 @@ void main() {
     picker.next = [voice];
     await tester.tap(find.text('Música ou voz'));
     await settle(12);
-    await tester.tap(find.text('Narração'));
+    await tester.tap(find.text('Narração pronta'));
     await until(() => c().project.sounds.length == 1 && c().job == null);
     await until(() => c().toCut(c().project.sounds.first).isNotEmpty);
     c().player.seek(ms(1500));

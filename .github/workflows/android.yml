@@ -37,6 +37,21 @@ jobs:
           channel: stable
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
+      # O segredo CHAVE_DO_APP é uma linha só: a senha, dois pontos e o arquivo da chave em base64.
+      - name: App signing key
+        env:
+          CHAVE: ${{ secrets.CHAVE_DO_APP }}
+        run: |
+          if [ -z "$CHAVE" ]; then
+            echo "Sem a chave fixa: este instalador serve só para teste."
+            exit 0
+          fi
+          senha=${CHAVE%%:*}
+          echo "::add-mask::$senha"
+          umask 077
+          printf %s "${CHAVE#*:}" | base64 -d > "$RUNNER_TEMP/chave.p12"
+          echo "CHAVE_ARQUIVO=$RUNNER_TEMP/chave.p12" >> "$GITHUB_ENV"
+          echo "CHAVE_SENHA=$senha" >> "$GITHUB_ENV"
       - name: Prepare Android project
         id: app
         run: |
@@ -71,6 +86,18 @@ jobs:
           cp build/app/outputs/flutter-apk/app-release.apk apk/editor-automatico.apk
           unzip -l apk/editor-automatico.apk | grep 'lib/'
           unzip -l apk/editor-automatico.apk | grep -q lib/arm64-v8a/libwhisper_rapido.so
+      # Com outra chave, o instalador novo não entraria por cima do que está nos celulares.
+      - name: Check the signature
+        run: |
+          sign=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          "$sign" verify --print-certs apk/editor-automatico.apk | grep 'SHA-256' | tee /tmp/assinatura.txt
+          # tool/assinatura.txt guarda só a impressão digital da chave, que é pública.
+          if [ -s tool/assinatura.txt ] && grep -qF "$(cat tool/assinatura.txt)" /tmp/assinatura.txt; then
+            echo "Assinado com a chave fixa."
+          elif [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
+            echo "::error::Falta o segredo CHAVE_DO_APP com a chave fixa do app. Nada foi publicado."
+            exit 1
+          fi
       # Um arquivo só e sem zip: no celular ele baixa pronto para instalar.
       - name: Upload APK
         uses: actions/upload-artifact@v7
