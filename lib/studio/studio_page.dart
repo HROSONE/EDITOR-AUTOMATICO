@@ -8,6 +8,8 @@ import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:video_player/video_player.dart';
 
+import '../pages/record_page.dart';
+import '../services/voice_recorder.dart';
 import '../widgets/edit_caption_dialog.dart';
 import '../widgets/gemini_consent.dart';
 import '../widgets/video_preview.dart';
@@ -25,6 +27,8 @@ import 'studio_panels.dart';
 import 'studio_project.dart';
 import 'studio_stage.dart';
 import 'timeline_view.dart';
+
+enum _NewSound { record, voice, music }
 
 typedef PickedFile = ({String path, String name});
 
@@ -60,7 +64,9 @@ enum _Panel { none, cut, caption, effects, volume, place, format, moves, joins }
 /// O editor: a prévia em cima, a linha do tempo no meio e os botões embaixo.
 class StudioPage extends StatefulWidget {
   const StudioPage({super.key, required this.files, required this.title, this.onRenamed, this.picked = const [],
-    this.picker = const PhonePicker(), this.ears, this.eyes, this.effects});
+    this.picker = const PhonePicker(), this.ears, this.eyes, this.effects,
+    this.microphone = const PhoneMicrophone()});
+  final Microphone microphone;
   final StudioFiles files;
   final String title;
   final Future<void> Function(String title)? onRenamed;
@@ -185,18 +191,24 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
   }
 
   Future<void> _addSound() async {
-    final voice = await showModalBottomSheet<bool>(
+    final choice = await showModalBottomSheet<_NewSound>(
       context: context, backgroundColor: Palette.surface, showDragHandle: true,
+      isScrollControlled: true,
       builder: (context) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
-        ListTile(leading: const Icon(Icons.mic_none, color: Palette.voice, size: 30), title: const Text('Narração'),
-          subtitle: const Text('Uma voz. Dá para cortar as pausas e fazer a legenda dela.'),
-          onTap: () => Navigator.pop(context, true)),
+        ListTile(leading: const Icon(Icons.mic, color: Palette.red, size: 30), title: const Text('Gravar narração'),
+          subtitle: const Text('Você fala agora, e a voz entra no vídeo.'),
+          onTap: () => Navigator.pop(context, _NewSound.record)),
+        ListTile(leading: const Icon(Icons.graphic_eq, color: Palette.voice, size: 30), title: const Text('Narração pronta'),
+          subtitle: const Text('Uma voz que já está no celular. Dá para cortar as pausas e fazer a legenda dela.'),
+          onTap: () => Navigator.pop(context, _NewSound.voice)),
         ListTile(leading: const Icon(Icons.music_note, color: Palette.music, size: 30), title: const Text('Música'),
           subtitle: const Text('Fica tocando no fundo, mais baixa que a fala.'),
-          onTap: () => Navigator.pop(context, false)),
+          onTap: () => Navigator.pop(context, _NewSound.music)),
         const SizedBox(height: 12),
       ])));
-    if (voice == null || !mounted) return;
+    if (choice == null || !mounted) return;
+    if (choice == _NewSound.record) return _recordVoice();
+    final voice = choice == _NewSound.voice;
     final picked = await _choose<PickedFile>(widget.picker.sound);
     if (!mounted) return;
     // A tela de arquivos do Android abre nos recentes, que muitas vezes não mostram áudio.
@@ -204,6 +216,16 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
       return _say('Não achou o áudio? Na tela de arquivos, toque nos três risquinhos no alto e escolha “Áudio” ou “Downloads”.');
     }
     await _tell(_c.addSound(picked, voice: voice));
+  }
+
+  Future<void> _recordVoice() async {
+    unawaited(_c.player.pause());
+    final recorded = await recordVoice(context, _c.files.tools, microphone: widget.microphone);
+    if (recorded == null || !mounted) return;
+    final before = _c.project.sounds.length;
+    await _tell(_c.addSound(recorded.file, voice: true));
+    // Se não entrou, a gravação continua guardada para tentar de novo.
+    if (_c.project.sounds.length > before) await recorded.take.discard();
   }
 
   /// A tesoura pergunta: montar o vídeo todo ou só cortar as pausas.
