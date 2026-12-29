@@ -236,7 +236,8 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
   }
 
   Future<void> _leave() async {
-    if (_c.job != null) {
+    if (_c.job == null && _panel != _Panel.none) return _close();
+    if (_c.job != null || _c.search != null) {
       final stop = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
         title: const Text('Sair agora?'),
         content: const Text('O que está sendo feito agora vai parar. O resto do projeto fica guardado.'),
@@ -245,8 +246,6 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
           FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Sair')),
         ]));
       if (stop != true || !mounted) return;
-    } else if (_panel != _Panel.none) {
-      return _close();
     } else if (_c.selected != null) {
       return _c.select(null);
     }
@@ -280,6 +279,7 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
                     if (_said case final text?) _Said(text),
                   ])))),
                 _Transport(controller: _c, onFullscreen: _fullscreen),
+                if (_c.search case final search?) ListeningBar(job: search, onCancel: _c.cancelSearch),
                 SizedBox(height: _panel == _Panel.effects && _c.job == null
                     ? max(timeline + 96, min(432, constraints.maxHeight * 0.55)) : timeline + 96, child: _bottom(timeline)),
               ]));

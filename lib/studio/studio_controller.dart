@@ -45,8 +45,7 @@ class StudioController extends ChangeNotifier {
   final _redo = <StudioProject>[];
   StudioProject? _grabbed;
   String? _selected;
-  StudioJob? _job;
-  bool _canceled = false;
+  final _front = _Work(), _back = _Work();
   bool _gone = false;
   Timer? _saveTimer;
   Future<void> _saving = Future.value();
@@ -59,7 +58,11 @@ class StudioController extends ChangeNotifier {
   CutPace pace = CutPace.normal;
   TranscriptionModel model = TranscriptionModel.grande;
 
-  StudioJob? get job => _job;
+  /// O que ocupa o editor até terminar, como montar o vídeo.
+  StudioJob? get job => _front.job;
+
+  /// O que escuta a fala enquanto a pessoa continua editando.
+  StudioJob? get search => _back.job;
   bool get canUndo => _undo.isNotEmpty;
   bool get canRedo => _redo.isNotEmpty;
   StudioItem? get selected => _project.find(_selected);
@@ -177,7 +180,7 @@ class StudioController extends ChangeNotifier {
   void redo() => _travel(_redo, _undo);
 
   void _travel(List<StudioProject> from, List<StudioProject> to) {
-    if (from.isEmpty || _job != null) return;
+    if (from.isEmpty || job != null) return;
     unawaited(player.pause());
     final next = from.removeLast();
     to.add(_project);
@@ -201,7 +204,7 @@ class StudioController extends ChangeNotifier {
 
   /// Já procura as pausas da narração tocada, para mostrar em vermelho o que sai.
   Future<void> _peek(SoundItem item) async {
-    if (_job != null || _project.heard[item.media] != null) return;
+    if (job != null || search != null || _project.heard[item.media] != null) return;
     try {
       await _speechOf(_project.mediaOf(item), (_) {}, (_) {});
     } on Object {
@@ -285,7 +288,7 @@ class StudioController extends ChangeNotifier {
     await _work(title ?? (soundOnly ? 'Abrindo o áudio' : 'Trazendo da galeria'), (stage, progress) async {
       final before = _project;
       for (final (index, item) in picked.indexed) {
-        if (_canceled) break;
+        if (_front.canceled) break;
         stage(picked.length == 1 ? item.name : '${index + 1} de ${picked.length}: ${item.name}');
         progress(index / picked.length);
         try {
@@ -449,6 +452,7 @@ class StudioController extends ChangeNotifier {
   /// Tira as pausas. Devolve o que dizer à pessoa.
   Future<String> cutPauses(List<StudioItem> items) async {
     if (items.isEmpty) return 'Coloque um vídeo com fala ou uma narração primeiro.';
+    if (search != null) return 'Espere eu terminar de escutar para cortar as pausas.';
     final before = _project.duration;
     final ids = {for (final item in items) item.id};
     final done = await _work('Cortando as pausas', (stage, progress) async {
@@ -501,51 +505,72 @@ class StudioController extends ChangeNotifier {
     edit(_applying(_project, {media: old.withRetake(index, removed: removed)}, (item) => cut.contains(item.id)));
   }
 
-  /// Escreve a fala dos arquivos que ainda não foram escritos.
-  Future<Map<String, Narration>> _writeAll(Iterable<String> medias, StageCallback stage,
-    ProgressCallback progress) async {
-    final result = <String, Narration>{};
+  /// Escuta os arquivos que ainda precisam, sem mexer no projeto. O que volta
+  /// junta o que foi ouvido ao que o projeto for naquela hora, porque a pessoa
+  /// pode ter editado enquanto isso.
+  Future<Map<String, Narration> Function()> _hearAll(Iterable<String> medias, StageCallback stage,
+    ProgressCallback progress, {required bool repeatsOnly}) async {
+    final base = <String, Narration>{};
+    final words = <String, Recognition>{};
     final all = medias.toList();
     for (final (index, id) in all.indexed) {
-      final media = _project.media[id]!;
+      final media = _project.media[id];
+      if (media == null) continue;
       final part = all.length > 1 ? 'Arquivo ${index + 1} de ${all.length}. ' : '';
-      var heard = await _speechOf(media, (text) => stage('$part$text'), progress);
-      if (heard.speech.isNotEmpty && heard.retakes == null) {
-        heard = await ears.write(media, heard, model, (text) => stage('$part$text'), progress);
-        if (_gone) return result;
-      }
-      result[id] = heard;
+      final heard = base[id] = await _speechOf(media, (text) => stage('$part$text'), progress);
+      if (_gone || _back.canceled) throw const CanceledWork();
+      if (heard.speech.isEmpty || heard.retakes != null && (repeatsOnly || !heard.draft)) continue;
+      words[id] = await ears.write(media, heard, model, (text) => stage('$part$text'), progress, repeatsOnly: repeatsOnly);
+      if (_gone || _back.canceled) throw const CanceledWork();
     }
-    return result;
+    return () => {
+      for (final MapEntry(key: id, value: first) in base.entries)
+        id: switch ((_project.heard[id] ?? first, words[id])) {
+          (final now, final heard?) => now.withRecognition(heard),
+          (final now, null) => now,
+        },
+    };
   }
 
-  /// Procura e tira as frases faladas de novo.
+  /// Espera a pessoa soltar o dedo e o que ocupa o editor terminar.
+  Future<void> _free() async {
+    while (!_gone && !_back.canceled && (job != null || _grabbed != null)) {
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+    }
+    if (_gone || _back.canceled) throw const CanceledWork();
+  }
+
+  /// Procura e tira as frases faladas de novo, enquanto a pessoa continua editando.
   Future<String> cutRetakes(List<StudioItem> items) async {
     final ids = {for (final item in items) item.id};
-    final done = await _work('Procurando frases repetidas', (stage, progress) async {
-      final heard = await _writeAll({for (final item in items) item.media}, stage, progress);
+    final medias = {for (final item in items) item.media};
+    final others = {for (final item in <StudioItem>[..._project.clips, ..._project.sounds])
+      if (!ids.contains(item.id)) item.id};
+    var found = 0;
+    final done = await _work('Procurando frases repetidas', back: true, (stage, progress) async {
+      final merge = await _hearAll(medias, stage, progress, repeatsOnly: true);
+      await _free();
+      final heard = {for (final entry in merge().entries) entry.key: entry.value.withAllRetakes(removed: true)};
       if (heard.values.every((item) => item.speech.isEmpty)) throw StateError('Não encontrei nenhuma fala aí.');
-      edit(_applying(_project, {
-        for (final entry in heard.entries) entry.key: entry.value.withAllRetakes(removed: true),
-      }, (item) => ids.contains(item.id)));
+      found = heard.values.fold(0, (total, item) => total + (item.retakes?.length ?? 0));
+      // Um pedaço que nasceu de uma divisão enquanto isso também entra.
+      edit(_applying(_project, heard, (item) => medias.contains(item.media) && !others.contains(item.id)));
     });
-    if (done != null) return done;
-    final found = {for (final item in items) item.media}
-      .fold(0, (total, media) => total + (_project.heard[media]?.retakes?.length ?? 0));
-    return switch (found) {
+    return done ?? switch (found) {
       0 => 'Não achei nenhuma frase repetida.',
       1 => 'Tirei 1 frase repetida.',
       _ => 'Tirei $found frases repetidas.',
     };
   }
 
-  /// Cria a legenda de quem fala no vídeo.
+  /// Cria a legenda de quem fala no vídeo, enquanto a pessoa continua editando.
   Future<String?> makeCaptions() async {
-    final speakers = _project.speakers;
-    if (speakers.isEmpty) return 'Coloque um vídeo com fala ou uma narração primeiro.';
-    return _work('Escrevendo a legenda', (stage, progress) async {
-      final before = _project.heard;
-      final heard = await _writeAll({for (final item in speakers) item.media}, stage, progress);
+    final medias = {for (final item in _project.speakers) item.media};
+    if (medias.isEmpty) return 'Coloque um vídeo com fala ou uma narração primeiro.';
+    return _work('Escrevendo a legenda', back: true, (stage, progress) async {
+      final merge = await _hearAll(medias, stage, progress, repeatsOnly: false);
+      await _free();
+      final before = _project.heard, heard = merge();
       if (heard.values.every((item) => item.cues.isEmpty)) throw StateError('Não encontrei fala para legendar.');
       final items = <StudioItem>[..._project.clips, ..._project.sounds];
       final cut = {for (final item in items) if (item.keep.length > 1 && _follows(item, before[item.media])) item.id};
@@ -570,48 +595,63 @@ class StudioController extends ChangeNotifier {
 
   static final _digits = RegExp(r'\d+');
 
-  /// Devolve nulo se deu certo, ou o que dizer à pessoa.
+  /// Devolve nulo se deu certo, ou o que dizer à pessoa. Com [back], ela continua
+  /// editando enquanto isso.
   Future<String?> _work(String title,
-    Future<void> Function(StageCallback stage, ProgressCallback progress) body) async {
-    if (_job != null) return 'Espere terminar o que está em andamento.';
-    unawaited(player.pause());
-    _canceled = false;
-    _job = (title: title, stage: '', progress: null);
+    Future<void> Function(StageCallback stage, ProgressCallback progress) body, {bool back = false}) async {
+    if (job != null || back && search != null) return 'Espere terminar o que está em andamento.';
+    final work = back ? _back : _front;
+    if (!back) unawaited(player.pause());
+    work
+      ..canceled = false
+      ..job = (title: title, stage: '', progress: null);
     _tell();
     unawaited(DeviceBridge.keepScreenOn(true));
     try {
       await body(
         (text) {
           // Enquanto só os números do texto mudam, a barra continua de onde está.
-          if (_job case final now?) {
+          if (work.job case final now? when !work.canceled) {
             final same = now.stage.replaceAll(_digits, '') == text.replaceAll(_digits, '');
-            _job = (title: title, stage: text, progress: same ? now.progress : null);
+            work.job = (title: title, stage: text, progress: same ? now.progress : null);
           }
           _tell();
         },
         (value) {
-          if (_job case final now?) _job = (title: title, stage: now.stage, progress: value);
+          if (work.job case final now? when !work.canceled) {
+            work.job = (title: title, stage: now.stage, progress: value);
+          }
           _tell();
         });
       return null;
     } on CanceledWork {
       return 'Cancelado.';
     } on StateError catch (error) {
-      return _canceled ? 'Cancelado.' : error.message;
+      return work.canceled ? 'Cancelado.' : error.message;
     } on Object catch (error) {
-      return _canceled ? 'Cancelado.' : 'Não deu certo: $error';
+      return work.canceled ? 'Cancelado.' : 'Não deu certo: $error';
     } finally {
-      unawaited(DeviceBridge.keepScreenOn(false));
-      _job = null;
+      work.job = null;
+      if (job == null && search == null) unawaited(DeviceBridge.keepScreenOn(false));
       _tell();
     }
   }
 
   void cancelJob() {
-    _canceled = true;
-    ears.cancel();
+    // Se há uma busca em andamento, quem escuta está com ela.
+    if (search == null) ears.cancel();
     files.tools.cancel();
-    if (_job case final now?) _job = (title: now.title, stage: 'Cancelando…', progress: null);
+    _stop(_front);
+  }
+
+  void cancelSearch() {
+    ears.cancel();
+    _stop(_back);
+  }
+
+  void _stop(_Work work) {
+    work.canceled = true;
+    if (work.job case final now?) work.job = (title: now.title, stage: 'Cancelando…', progress: null);
     _tell();
   }
 
@@ -625,7 +665,7 @@ class StudioController extends ChangeNotifier {
       if (await folder.exists()) await folder.delete(recursive: true);
       result = await StudioRender(_project, files).render(File('${folder.path}/$name.mp4'),
         onProgress: (value) {
-          if (_canceled) throw const CanceledWork();
+          if (_front.canceled) throw const CanceledWork();
           progress(value);
         });
     });
@@ -669,7 +709,7 @@ class StudioController extends ChangeNotifier {
   @override
   void dispose() {
     _gone = true;
-    if (_job != null) {
+    if (job != null || search != null) {
       ears.cancel();
       files.tools.cancel();
       unawaited(DeviceBridge.keepScreenOn(false));
@@ -678,4 +718,9 @@ class StudioController extends ChangeNotifier {
     player.dispose();
     super.dispose();
   }
+}
+
+class _Work {
+  StudioJob? job;
+  bool canceled = false;
 }

@@ -361,7 +361,7 @@ class StudioProject {
     final result = <PlacedCue>[];
     for (final item in speakers) {
       final heard = this.heard[item.media];
-      if (heard == null) continue;
+      if (heard == null || heard.draft) continue;
       final start = startOf(item);
       final timeline = EditTimeline(sourceDuration: mediaOf(item).duration, keepRanges: item.keep);
       Duration map(Duration source) => start + timeline.mapToOutput(source);

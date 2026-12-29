@@ -1,1 +1,1 @@
-Efeitos sonoros no editor: 194 sons em 14 tipos, como whoosh, queda, soco, corrida, carro, vento e risada. Escute e toque em “Pôr aqui”.
+Achar frases repetidas ficou bem mais rápido em áudio longo, e dá para continuar editando enquanto o app escuta.

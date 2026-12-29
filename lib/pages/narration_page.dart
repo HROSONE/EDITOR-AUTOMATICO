@@ -101,12 +101,12 @@ class _NarrationPageState extends State<NarrationPage> {
     if (mounted && _narration != null) setState(() => _pace = _narration!.pace);
   }
 
-  Future<void> _transcribe() async {
+  Future<void> _transcribe({bool repeatsOnly = false}) async {
     final current = _narration;
     if (current == null) return;
     await _work((onStage, onProgress) => _service.transcribe(current,
       audioPath: widget.audioPath, projectId: widget.projectId, title: widget.title,
-      model: _model, onStage: onStage, onProgress: onProgress));
+      model: _model, repeatsOnly: repeatsOnly, onStage: onStage, onProgress: onProgress));
   }
 
   /// Faz um trabalho demorado mostrando o andamento. O resultado anterior só sai
@@ -273,7 +273,7 @@ class _NarrationPageState extends State<NarrationPage> {
                 'Você vê cada uma e pode manter.'),
             const SizedBox(height: 8),
             FilledButton.icon(
-              onPressed: _busy ? null : _transcribe,
+              onPressed: _busy ? null : () => _transcribe(repeatsOnly: true),
               icon: const Icon(Icons.content_cut),
               label: const Text('Procurar repetições'),
             ),
@@ -284,6 +284,9 @@ class _NarrationPageState extends State<NarrationPage> {
           const Text('O texto todo com o tempo de cada fala, já contando os cortes.'),
           const SizedBox(height: 12),
           if (narration.cues.isNotEmpty) ..._transcript(theme, narration),
+          if (narration.draft) const Padding(padding: EdgeInsets.only(bottom: 12), child: Text(
+            'Este texto saiu rápido, só para achar as repetições, e pode ter erros. '
+            'O modelo grande escreve melhor, mas demora mais.')),
           ChoiceRow<TranscriptionModel>(
             title: 'Modelo',
             description: _model.description,
@@ -306,7 +309,7 @@ class _NarrationPageState extends State<NarrationPage> {
             OutlinedButton.icon(
               onPressed: _busy ? null : _transcribe,
               icon: const Icon(Icons.refresh),
-              label: const Text('Transcrever de novo'),
+              label: Text(narration.draft ? 'Escrever melhor' : 'Transcrever de novo'),
             ),
         ],
       ])),

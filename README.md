@@ -29,6 +29,7 @@ Aplicativo Flutter Android-first para editar vídeos e narrações com processam
 - Atualização pelo próprio app, baixando só o código (ver abaixo).
 - “Compartilhar app”, na tela inicial, manda o link do instalador ou o próprio arquivo, sempre da versão mais nova.
 - Download sob demanda do modelo Whisper Grande (large-v3-turbo, 574 MB) ou Leve (small, 190 MB); depois do download, a inferência funciona offline.
+- As frases faladas de novo são procuradas sempre pelo modelo Leve, que acha as mesmas e escuta bem mais rápido. O texto da legenda continua sendo do modelo escolhido. No editor, a escuta anda em segundo plano, e dá para continuar editando.
 - Exportação e compartilhamento do SRT.
 - Aplicação dos cortes planejados, concatenação de vídeo/áudio e queima das legendas no MP4.
 - Recalculo dos timestamps SRT para a timeline resultante.

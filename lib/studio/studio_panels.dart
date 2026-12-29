@@ -52,6 +52,30 @@ class JobPanel extends StatelessWidget {
   }
 }
 
+/// O andamento de quem escuta a fala, em cima da linha do tempo.
+class ListeningBar extends StatelessWidget {
+  const ListeningBar({super.key, required this.job, required this.onCancel});
+  final StudioJob job;
+  final VoidCallback onCancel;
+
+  @override
+  Widget build(BuildContext context) => Container(color: Palette.track, padding: const EdgeInsets.only(left: 14),
+    child: Column(mainAxisSize: MainAxisSize.min, children: [
+      Row(children: [
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text([job.title, if (job.progress case final value?) '${(value * 100).round()}%'].join('  '),
+            maxLines: 1, overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700)),
+          Text(job.stage.isEmpty ? 'Você pode continuar editando.' : job.stage,
+            maxLines: 2, overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 12, color: Palette.muted)),
+        ])),
+        TextButton(onPressed: onCancel, child: const Text('Cancelar')),
+      ]),
+      LinearProgressIndicator(value: job.progress, minHeight: 3),
+    ]));
+}
+
 class CutPanel extends StatelessWidget {
   const CutPanel({super.key, required this.controller, required this.items, required this.onClose, required this.onTell});
   final StudioController controller;
@@ -84,11 +108,12 @@ class CutPanel extends StatelessWidget {
         description: c.pace.description, onChanged: (pace) => c.setPace(pace, items)),
       const SizedBox(height: 18),
       if (!allHeard) ...[
-        OutlinedButton.icon(onPressed: () => onTell(c.cutRetakes(items)), icon: const Icon(Icons.replay),
-          label: const Text('Tirar frases repetidas')),
+        OutlinedButton.icon(onPressed: c.search != null ? null : () => onTell(c.cutRetakes(items)),
+          icon: const Icon(Icons.replay), label: const Text('Tirar frases repetidas')),
         const SizedBox(height: 4),
-        const Text('O app escuta a fala inteira para achar o que foi dito de novo. Leva alguns minutos.',
-          style: TextStyle(fontSize: 12.5, color: Palette.muted)),
+        Text(c.search != null ? 'O app já está escutando a fala. Você pode continuar editando.'
+            : 'O app escuta a fala para achar o que foi dito de novo. Leva alguns minutos, e você pode continuar editando.',
+          style: const TextStyle(fontSize: 12.5, color: Palette.muted)),
       ] else
         for (final entry in heard.entries)
           RetakesSection(key: ValueKey(entry.key), retakes: entry.value,
@@ -111,11 +136,13 @@ class CaptionPanel extends StatelessWidget {
     final look = project.look;
     final fromVoice = project.sounds.any((sound) => sound.voice);
     // Um vídeo ou uma narração que entrou depois ainda não tem legenda.
-    final missing = project.speakers.any((item) => project.heard[item.media]?.retakes == null &&
-        project.heard[item.media]?.speech.isEmpty != true);
+    final missing = project.speakers.any((item) => switch (project.heard[item.media]) {
+      null => true,
+      final heard => heard.speech.isNotEmpty && (heard.retakes == null || heard.draft),
+    });
     void change({CaptionStyle? style, CaptionPlace? place, bool bottom = false}) => c.setLook(CaptionLook(
       font: look.font, style: style ?? look.style, place: bottom ? null : place ?? look.place));
-    final create = FilledButton.icon(onPressed: () => onTell(c.makeCaptions()), icon: const Icon(Icons.auto_awesome),
+    final create = FilledButton.icon(onPressed: c.search != null ? null : () => onTell(c.makeCaptions()), icon: const Icon(Icons.auto_awesome),
       label: Text(project.captions ? 'Legendar o que falta' : 'Criar legenda'));
     return StudioPanel(title: 'Legenda', onClose: onClose, children: [
       if (!project.captions) ...[

@@ -1,0 +1,51 @@
+name: Tempo (temporário)
+on:
+  push:
+    branches: [teste-editor]
+permissions:
+  contents: read
+jobs:
+  tempo:
+    strategy:
+      fail-fast: false
+      matrix: {versao: [nova, antiga]}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - name: Tools
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq espeak-ng ffmpeg ninja-build cmake > /dev/null
+          git clone -q --depth 1 -b 3.47.9 https://github.com/flutter/flutter.git ~/flutter
+          echo ~/flutter/bin >> $GITHUB_PATH
+          ~/flutter/bin/flutter --version
+          lscpu | head -20
+      - name: Models
+        run: |
+          mkdir -p /tmp/apoio/whisper_models && cd /tmp/apoio/whisper_models
+          r=5359861c739e955e79d9a303bcbc70fb988958b1
+          for f in ggml-large-v3-turbo-q5_0.bin ggml-small-q5_1.bin; do curl -sSfLO https://huggingface.co/ggerganov/whisper.cpp/resolve/$r/$f; done
+          v=$(grep -A1 "whisper-vad/resolve" -r ~/.pub-cache 2>/dev/null | head -1); echo "$v"
+          ls -l
+      - name: Voice
+        run: |
+          mkdir /tmp/vozes
+          for f in tool/ponta/vozes/*.ogg; do ffmpeg -v error -i $f -ar 16000 -ac 1 -c:a pcm_s16le /tmp/vozes/$(basename $f .ogg).wav; done
+          ( cd /tmp/vozes; for f in ilha0 raio0 limpob0 ilha1 raio1; do echo "file '$f.wav'"; done > l.txt; ffmpeg -v error -f concat -safe 0 -i l.txt -c copy longa.wav; ls -l )
+          if [ ${{ matrix.versao }} = antiga ]; then rm -r lib && git checkout f7ec9fe -- lib; fi
+      - name: Engine
+        run: |
+          flutter pub get --enforce-lockfile > /dev/null
+          plugin=$(ls -d ~/.pub-cache/hosted/pub.dev/whisper_cpp_flutter_plus-*)
+          arch=; [ "$(uname -m)" = aarch64 ] && arch=-DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16
+          cmake -S android_config/motor_rapido -B /tmp/motor -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF -DPLUGIN_ROOT="$plugin" $arch > /dev/null
+          cmake --build /tmp/motor --target whisper_flutter > /dev/null
+          file=$(grep -oP "ggml-silero-v6.2.0.bin" $plugin/lib/src/model_catalog.dart | head -1)
+          rev=$(grep -oP "_vadRevision\s*=\s*'?\K[0-9a-f]{40}|(?<=')[0-9a-f]{40}(?=')" $plugin/lib/src/model_catalog.dart | sort -u)
+          echo "$rev"
+          for r in $rev; do curl -sSfL -o /tmp/apoio/whisper_models/$file https://huggingface.co/ggml-org/whisper-vad/resolve/$r/$file && break; done
+          sha256sum /tmp/apoio/whisper_models/$file
+      - name: Now
+        run: LD_PRELOAD=$(find /tmp/motor -name libwhisper_rapido.so) flutter test --no-pub -r expanded tool/ponta/tempo_${{ matrix.versao }}_test.dart
