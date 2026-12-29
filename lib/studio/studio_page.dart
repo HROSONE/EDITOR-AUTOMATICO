@@ -309,7 +309,8 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
     return Column(children: [
       SizedBox(height: timeline, child: TimelineView(controller: _c, onAdd: _addClips, onCue: _editCue)),
       SizedBox(height: 96, child: SingleChildScrollView(
-        key: ValueKey(_c.selected?.id), scrollDirection: Axis.horizontal,
+        // Com a chave, a barra volta do painel no lugar em que estava.
+        key: PageStorageKey('ferramentas ${_c.selected?.id}'), scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.fromLTRB(6, 11, 6, 0),
         child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: _tools()))),
     ]);
@@ -484,6 +485,12 @@ class _Transport extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(listenable: controller.player, builder: (context, _) {
     final c = controller;
     final free = c.job == null;
+    final play = IconButton(tooltip: c.player.playing ? 'Pausar' : 'Tocar', iconSize: 34, padding: EdgeInsets.zero,
+      onPressed: free && c.project.duration > Duration.zero ? c.player.toggle : null,
+      icon: Icon(c.player.playing ? Icons.pause_rounded : Icons.play_arrow_rounded, color: Palette.paper));
+    // Mais juntos quando o botão do ponto entra na fila.
+    final close = onPoint == null ? null : IconButton.styleFrom(minimumSize: const Size(40, 46),
+      padding: EdgeInsets.zero, tapTargetSize: MaterialTapTargetSize.shrinkWrap);
     return SizedBox(height: 46, width: double.infinity, child: Stack(alignment: Alignment.center, children: [
       Positioned(left: 16, child: ValueListenableBuilder(valueListenable: c.player.position, builder: (context, at, _) =>
         Text.rich(TextSpan(style: const TextStyle(fontSize: 12.5, fontFeatures: [FontFeature.tabularFigures()]), children: [
@@ -492,15 +499,17 @@ class _Transport extends StatelessWidget {
           if (onPoint == null)
             TextSpan(text: '  /  ${_clock(c.project.duration)}', style: const TextStyle(color: Palette.muted)),
         ])))),
-      IconButton(tooltip: c.player.playing ? 'Pausar' : 'Tocar', iconSize: 34, padding: EdgeInsets.zero,
-        onPressed: free && c.project.duration > Duration.zero ? c.player.toggle : null,
-        icon: Icon(c.player.playing ? Icons.pause_rounded : Icons.play_arrow_rounded, color: Palette.paper)),
+      if (onPoint == null) play,
       Positioned(right: 4, child: Row(children: [
-        if (onPoint != null) ValueListenableBuilder(valueListenable: c.player.position, builder: (context, _, __) =>
-          KeyframeButton(marked: c.pointHere != null, onTap: free ? onPoint : null)),
-        IconButton(tooltip: 'Desfazer', onPressed: free && c.canUndo ? c.undo : null, icon: const Icon(Icons.undo, size: 21)),
-        IconButton(tooltip: 'Refazer', onPressed: free && c.canRedo ? c.redo : null, icon: const Icon(Icons.redo, size: 21)),
-        IconButton(tooltip: 'Tela cheia', onPressed: free ? onFullscreen : null, icon: const Icon(Icons.fullscreen, size: 23)),
+        if (onPoint != null) ...[
+          play,
+          ValueListenableBuilder(valueListenable: c.player.position, builder: (context, _, __) =>
+            KeyframeButton(marked: c.pointHere != null, onTap: free ? onPoint : null)),
+          const SizedBox(width: 4),
+        ],
+        IconButton(tooltip: 'Desfazer', style: close, onPressed: free && c.canUndo ? c.undo : null, icon: const Icon(Icons.undo, size: 21)),
+        IconButton(tooltip: 'Refazer', style: close, onPressed: free && c.canRedo ? c.redo : null, icon: const Icon(Icons.redo, size: 21)),
+        IconButton(tooltip: 'Tela cheia', style: close, onPressed: free ? onFullscreen : null, icon: const Icon(Icons.fullscreen, size: 23)),
       ])),
     ]));
   });

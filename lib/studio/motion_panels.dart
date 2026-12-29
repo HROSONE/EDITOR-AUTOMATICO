@@ -23,7 +23,8 @@ extension MoveIcon on MoveKind {
 const _help = TextStyle(fontSize: 12.5, color: Palette.muted);
 
 class _Chips<T extends Object> extends StatelessWidget {
-  const _Chips({required this.values, required this.selected, required this.label, required this.onChanged});
+  const _Chips({required this.values, required this.selected, required this.label, required this.onChanged, this.none = 'Nenhum'});
+  final String none;
   final List<T> values;
   final T? selected;
   final String Function(T value) label;
@@ -33,7 +34,7 @@ class _Chips<T extends Object> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Wrap(spacing: 8, children: [
-    ChoiceChip(label: const Text('Nenhum'), selected: selected == null, onSelected: (_) => onChanged(null)),
+    ChoiceChip(label: Text(none), selected: selected == null, onSelected: (_) => onChanged(null)),
     for (final value in values)
       ChoiceChip(label: Text(label(value)), selected: value == selected, onSelected: (_) => onChanged(value)),
   ]);
@@ -108,7 +109,7 @@ class JoinsPanel extends StatelessWidget {
           const SizedBox(height: 14),
           Text('Do ${here + 1}º para o ${here + 2}º', style: Theme.of(context).textTheme.titleSmall),
           const SizedBox(height: 4),
-          _Chips(values: JoinKind.values, selected: clips[here].join, label: (kind) => kind.label,
+          _Chips(none: 'Nenhuma', values: JoinKind.values, selected: clips[here].join, label: (kind) => kind.label,
             onChanged: (kind) => _choose(here, kind)),
         ],
       ]);

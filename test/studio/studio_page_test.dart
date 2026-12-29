@@ -11,6 +11,7 @@ import 'package:editor_automatico/services/speech_engine.dart';
 import 'package:editor_automatico/services/transcription_models.dart';
 import 'package:editor_automatico/studio/effect_list.dart';
 import 'package:editor_automatico/studio/effect_pack.dart';
+import 'package:editor_automatico/studio/motion.dart';
 import 'package:editor_automatico/studio/palette.dart';
 import 'package:editor_automatico/studio/studio_controller.dart';
 import 'package:editor_automatico/studio/studio_ears.dart';
@@ -151,8 +152,8 @@ void main() {
         await tester.pump(const Duration(milliseconds: 60));
       }
     }
-    Future<void> until(bool Function() ready) async {
-      for (var i = 0; i < 400 && !ready(); i++) {
+    Future<void> until(bool Function() ready, {int times = 400}) async {
+      for (var i = 0; i < times && !ready(); i++) {
         await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
         await tester.pump(const Duration(milliseconds: 30));
       }
@@ -359,13 +360,93 @@ void main() {
     await tester.tap(find.text('Pronto'));
     await settle(2);
 
+    // Zoom e giro no vídeo todo, e outro só na hora do risco branco.
+    await tester.drag(find.text('Formato'), const Offset(-200, 0));
+    await settle(3);
+    await draw('k2-fim-da-barra');
+    await tester.tap(find.text('Zoom e giro'));
+    await settle(3);
+    await tester.tap(find.text('Pôr no vídeo todo'));
+    await settle(3);
+    final kinds = [for (final clip in c().project.clips) for (final move in clip.moves) move.kind];
+    expect(kinds.length, greaterThan(2));
+    for (var i = 1; i < kinds.length; i++) {
+      expect(kinds[i], isNot(kinds[i - 1]));
+    }
+    c().player.seek(ms(1000));
+    await settle(2);
+    await draw('l-zoom-e-giro');
+    await tester.ensureVisible(find.text('Volta inteira'));
+    await settle(2);
+    await tester.tap(find.text('Volta inteira'));
+    await settle(2);
+    expect(c().moveHere!.move.kind, MoveKind.spin);
+    await tester.tap(find.text('Pronto'));
+    await settle(2);
+    await draw('m-movimentos-na-linha');
+
+    // Uma transição diferente em cada troca, e uma escolhida.
+    await tester.tap(find.text('Transição'));
+    await settle(3);
+    await tester.tap(find.text('Pôr em todas as trocas'));
+    await settle(2);
+    expect([for (final clip in c().project.clips) clip.join], [JoinKind.zoom, JoinKind.slide, null]);
+    expect(find.text('Do 1º para o 2º'), findsOneWidget);
+    await tester.ensureVisible(find.text('Clarão'));
+    await settle(2);
+    await tester.tap(find.text('Clarão'));
+    await settle(3);
+    expect(c().project.clips.first.join, JoinKind.flash);
+    unawaited(c().player.pause());
+    await settle(2);
+    await draw('n-transicao');
+    await tester.tap(find.text('Pronto'));
+    await settle(2);
+
+    // O keyframe só aparece com um vídeo tocado, e dois dedos mudam o ponto.
+    expect(find.text('Keyframe'), findsNothing);
+    c().player.seek(ms(4050));
+    c().select(c().project.clips[1].id);
+    await settle(2);
+    final held = c().selected!.id;
+    MainClip clip() => c().project.find(held)! as MainClip;
+    await tester.tap(find.text('Keyframe'));
+    await settle(2);
+    expect(clip().points.length, 1);
+    expect(find.text('Ponto marcado. Agora mude o tamanho com dois dedos.'), findsOneWidget);
+    c().player.seek(ms(4400));
+    await settle(80);
+    final middle = tester.getCenter(find.byType(StudioStage));
+    final one = await tester.startGesture(middle - const Offset(30, 0), pointer: 7);
+    final two = await tester.startGesture(middle + const Offset(30, 0), pointer: 8);
+    for (var i = 0; i < 10; i++) {
+      await one.moveBy(const Offset(-5, 0));
+      await two.moveBy(const Offset(5, 0));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await one.up();
+    await two.up();
+    await settle(2);
+    expect(clip().points.length, 2);
+    expect(clip().points.last.pose.zoom, greaterThan(1.5));
+    expect(clip().points.first.pose.zoom, closeTo(1, .3));
+    await draw('o-keyframe');
+    await tester.tap(find.bySemanticsLabel('Tirar keyframe'));
+    await settle(2);
+    expect(clip().points.length, 1);
+    await tester.tap(find.byTooltip('Desfazer'));
+    await settle(2);
+    expect(clip().points.length, 2);
+    c().select(null);
+    await settle(80);
+
     // Fica guardado, e sai um vídeo do tamanho certo.
     await settle(12);
     final saved = await tester.runAsync(files.load);
     expect(saved!.layers.length, 1);
     expect([for (final sound in saved.sounds) sound.effect], [false, false, true]);
     await tester.tap(find.text('Salvar vídeo'));
-    await until(() => find.text('Vídeo pronto').evaluate().isNotEmpty);
+    await until(() => find.text('Vídeo pronto').evaluate().isNotEmpty, times: 3000);
     final done = File('${files.folder.path}/pronto/O espirro.mp4');
     expect(done.existsSync(), isTrue);
     final info = await tester.runAsync(() => HostMediaTools().probe(done.path));
