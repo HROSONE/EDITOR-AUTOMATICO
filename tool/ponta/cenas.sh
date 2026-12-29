@@ -13,7 +13,8 @@ ff() { ffmpeg -v error -y "$@"; }
 ff -i com_pausas.wav -c:a aac -b:a 128k "narracao teste.m4a"
 ff -f lavfi -i sine=500:d=40 -c:a aac "musica teste.m4a"
 ff -f lavfi -i color=c=0x305070:s=360x640:r=30 -i com_erros.wav -shortest -c:v libx264 -pix_fmt yuv420p -c:a aac video_errado.mp4
-ff -f lavfi -i color=c=0x305070:s=360x640:r=30 -i com_pausas.wav -shortest -c:v libx264 -pix_fmt yuv420p -c:a aac video_teste.mp4
+ff -f lavfi -i color=c=0x305070:s=1280x720:r=30 -i com_pausas.wav -shortest -c:v libx264 -pix_fmt yuv420p -c:a aac vt.mp4
+ff -display_rotation 90 -i vt.mp4 -c copy video_teste.mp4
 # Como um celular grava em pé: a imagem fica deitada no arquivo, com um aviso para girar.
 ff -f lavfi -i "color=0xB03030:s=1920x1080:r=30:d=6,drawbox=x=0:y=0:w=960:h=1080:c=0x601010:t=fill,drawbox=x='mod(t*300,1700)':y=500:w=120:h=120:c=white:t=fill" \
   -f lavfi -i sine=300:d=6 -c:v libx264 -pix_fmt yuv420p -c:a aac deitado.mp4

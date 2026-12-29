@@ -4,7 +4,7 @@ on:
     branches: [teste-editor]
 permissions:
   contents: read
-concurrency: {group: ponta, cancel-in-progress: true}
+concurrency: {group: "ponta-${{ github.sha }}", cancel-in-progress: true}
 jobs:
   montar:
     runs-on: ubuntu-latest
@@ -73,6 +73,14 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot-save -dns-server 8.8.8.8,1.1.1.1
           script: python3 -u tool/ponta/roteiro.py /tmp/t ${{ matrix.parte }}
+      - name: Pictures in the log
+        if: always()
+        run: |
+          cd /tmp/t/telas
+          for f in *.png; do
+            ffmpeg -v error -y -i "$f" -vf scale=400:-2 -q:v 7 /tmp/q.jpg
+            echo "FOTO $f"; base64 -w 3000 /tmp/q.jpg | sed 's/^/B64 /'; echo "FIM"
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: "telas-${{ matrix.parte }}", path: "/tmp/t/telas/", retention-days: 5}

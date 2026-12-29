@@ -330,6 +330,8 @@ class AutomaticEditorService {
     final height = stream.getHeight() ?? 0;
     var rotation = 0.0;
     final sideData = stream.getProperty('side_data_list');
+    // ignore: avoid_print
+    print('SONDA ${stream.getAllProperties()}');
     if (sideData is List) {
       for (final item in sideData) {
         if (item is Map && item['rotation'] is num) rotation = (item['rotation'] as num).toDouble();
