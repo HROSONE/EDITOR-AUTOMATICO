@@ -223,7 +223,9 @@ def antigo():
     tap('narracao teste'); assert wait('Tinha .* e ficou com', 20) == before; ok('a narração antiga abriu igual'); back(); time.sleep(2)
     tap('video_teste'); tap('Gerar legendas automaticamente'); wait(r'\d+ legendas'); assert [x for x in shown() if re.search(r'legendas$|cortes$|a menos$', x)] == count and project() == old; ok('o vídeo antigo abriu igual')
     tap('Aplicar cortes', scroll=True); wait('Vídeo final', 300, err); ok('o vídeo antigo fica pronto na versão nova')
-    print(sh(f'find /data/data/{app}/files/automatic_editor -name "*.ass" | xargs grep PlayRes')); print(adb('logcat', '-d', '-s', 'flutter')[-3000:]); photo('antigo-pronto'); back(); back(); time.sleep(2)
+    res = sh(f'find /data/data/{app}/files/automatic_editor -name "*.ass" | xargs grep PlayRes'); print(res)
+    x, y = (int(re.search(f'PlayRes{k}: *(\\d+)', res)[1]) for k in 'XY'); assert x < y, 'a legenda saiu na medida de vídeo deitado'; ok('legenda na medida do vídeo em pé')
+    print(adb('logcat', '-d', '-s', 'flutter')[-3000:]); photo('antigo-pronto'); back(); back(); time.sleep(2)
     launch(); pick('Só áudio', 'narracao teste.*'); wait('Tinha .* e ficou com', 120, err); ok('só áudio continua funcionando')
 
 globals()[part]()
