@@ -102,9 +102,18 @@ void main() {
     expect(listenings.expand((listening) => listening.pieces), hasLength(takes.phrases.length));
   });
 
+  test('sem nada parecido no som, a gravação é ouvida em ordem', () {
+    final listenings = planInOrder(splitPhrases(takes.samples, takes.speech, const []));
+    expect(listenings, hasLength(2));
+    final starts = [for (final listening in listenings) for (final piece in listening.pieces) piece.source.start];
+    expect(starts, [...starts]..sort());
+    expect((listenings[0].length - listenings[1].length).abs(), lessThan(ms(8000)));
+    expect(planInOrder(const []), isEmpty);
+  });
+
   test('as horas voltam para as da gravação e as tentativas saem', () async {
-    // Sem nenhuma pista do som: o texto basta.
-    for (final hints in [found, const <Restart>[]]) {
+    // Basta uma pista do som: as outras o texto acha.
+    for (final hints in [found, [found.last]]) {
       takes.counted.clear();
       final heard = await takes.hearAll(hints);
       expect(heard.cues.map((cue) => cue.text), [
@@ -209,14 +218,19 @@ void main() {
       final restarts = <Restart>[
         for (var i = 1; i < 29; i++) if (random.nextInt(3) == 0) restart(recording, i, i + 1),
       ];
-      final listenings = plan(recording, splits: [for (final item in restarts) item.start]);
-      final pieces = [for (final listening in listenings) for (final piece in listening.pieces) piece.source]
-        ..sort((a, b) => a.start.compareTo(b.start));
-      for (var i = 0; i + 1 < pieces.length; i++) {
-        expect(pieces[i].end, lessThanOrEqualTo(pieces[i + 1].start), reason: 'gravação $seed');
-      }
-      for (final item in recording.speech) {
-        expect(speechOutside([item], pieces), isEmpty, reason: 'gravação $seed');
+      for (final listenings in [
+        plan(recording, splits: [for (final item in restarts) item.start]),
+        planInOrder(splitPhrases(recording.samples, recording.speech, const [])),
+      ]) {
+        final pieces = [for (final listening in listenings) for (final piece in listening.pieces) piece.source]
+          ..sort((a, b) => a.start.compareTo(b.start));
+        for (var i = 0; i + 1 < pieces.length; i++) {
+          expect(pieces[i].end, lessThanOrEqualTo(pieces[i + 1].start), reason: 'gravação $seed');
+        }
+        for (final item in recording.speech) {
+          expect(speechOutside([item], pieces), isEmpty, reason: 'gravação $seed');
+        }
+        expect(listenings.every((listening) => listening.length <= ms(28500)), isTrue);
       }
     }
   });

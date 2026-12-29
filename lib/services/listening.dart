@@ -189,6 +189,30 @@ List<Listening> planListening(List<TimeRange> phrases) {
   }
 }
 
+/// As frases na ordem em que foram ditas, em poucas escutas de tamanho parecido.
+///
+/// Para quando nada no som se repete: o Whisper entende melhor uma frase junto da
+/// que veio antes.
+List<Listening> planInOrder(List<TimeRange> phrases) {
+  if (phrases.isEmpty) return const [];
+  Duration gap(int i) => i == 0 ? Duration.zero : _earlier(phrases[i].start - phrases[i - 1].end, _between);
+  var total = Duration.zero;
+  for (final (i, phrase) in phrases.indexed) {
+    total += gap(i) + phrase.duration;
+  }
+  final count = (total / _longest).ceil();
+  // Do tamanho igual para todas até o maior que cabe, para não sobrar uma quase vazia.
+  for (var limit = total ~/ count;; limit += const Duration(milliseconds: 500)) {
+    limit = _earlier(limit, _longest);
+    final result = [Listening()];
+    for (final (i, phrase) in phrases.indexed) {
+      if (i > 0 && result.last.length + gap(i) + phrase.duration > limit) result.add(Listening());
+      result.last.add([phrase], silence: gap(i));
+    }
+    if (result.length <= count || limit == _longest) return result;
+  }
+}
+
 /// Com poucas escutas, a de duas frases antes ainda pode ser a mesma coisa.
 List<int> _spread(List<int> window) {
   if (window.length < 4) return window;
@@ -289,7 +313,9 @@ Future<Heard> hear(Float32List samples, List<TimeRange> speech, List<Restart> hi
   }
 
   final phrases = splitPhrases(samples, speech, [for (final hint in hints) hint.start]);
-  final cues = await run(planListening(phrases));
+  // O som se repete em quase toda frase falada de novo. Se não se repete em lugar
+  // nenhum, ela é ouvida em ordem, e o texto ainda é conferido.
+  final cues = await run(hints.isEmpty ? planInOrder(phrases) : planListening(phrases));
   final words = [for (final cue in cues) ...cue.words]..sort((a, b) => a.start.compareTo(b.start));
   final retakes = await _findRetakes(words, speech, hints);
   onProgress(1);
