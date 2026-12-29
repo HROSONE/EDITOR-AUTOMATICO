@@ -382,7 +382,8 @@ Duration _startOf(CaptionWord word, List<TimeRange> speech) {
     total += weight(i);
   }
   final matched = table[0][0], share = matched / total;
-  if (matched < 1.5) return null;
+  // Sem o mesmo começo, uma palavra em comum é só o assunto que continua.
+  if (matched < (begins == 0 ? 2 : 1.5)) return null;
   final take = (score: matched - 0.8 * (total - matched), sure: share >= 0.8);
   // Onde a primeira vez parou: "e subiu para o" ficou no meio.
   var last = n - 1;
@@ -399,6 +400,9 @@ Duration _startOf(CaptionWord word, List<TimeRange> speech) {
   if ((hinted && pause >= const Duration(milliseconds: 350) || begins >= 3 && share >= 0.6) && sentence >= n * 1.5) return take;
   return n >= 6 && share >= 0.8 ? take : null;
 }
+
+/// Uma palavrinha como "ele", "que" ou "não", que nunca é um nome.
+bool isSmallWord(String word) => _joining.contains(_spoken(word)) || _little.contains(_spoken(word));
 
 bool _small(String word) => word.length <= 2 || _joining.contains(word) || _little.contains(word);
 

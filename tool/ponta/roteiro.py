@@ -161,7 +161,7 @@ def conferir(n):
     a, b = [x * 1000 for x in tries[0]]
     assert not any(s < b - 200 and e > a + 100 for s, e in keep), 'sobrou da tentativa'
     text = ' '.join(c['text'] for c in n['cues']); print(text)
-    assert len(re.findall(r'\bele t', text.lower())) == 1 and re.search('muito,? muito', text, re.I)
+    assert len(re.findall(r'\bele (?:es)?t', text.lower())) == 1 and re.search(r'muito\W+muito', text, re.I)
     return sum(e - s for s, e in keep)
 
 def scroll_top():

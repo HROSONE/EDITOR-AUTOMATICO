@@ -75,7 +75,7 @@ List<String> removed(String text, {int pause = 700, List<(int, int)> hints = con
   return [
     for (final retake in findRetakes(words, speech, hints: [
       for (final (from, again) in hints)
-        Restart(first: TimeRange(words[from].start, words[again - 1].end), start: words[again].start, cost: 0.6),
+        Restart(first: TimeRange(words[from].start, words[again - 1].end), start: words[again].start, cost: 0.75),
     ])) retake.text,
   ];
 }
@@ -143,6 +143,11 @@ void main() {
       expect(removed('Quando chove eu fico em casa. | Quando chove o rio sobe muito.'), isEmpty);
       expect(removed('Ele não tinha água. | Ele não tinha roupa. | Ele não tinha nada.', ), isEmpty);
       expect(removed('Ele perdeu a mãe. | Ele perdeu o pai. | Ele correu para a rua.', hints: [(0, 4), (4, 8)]), isEmpty);
+    });
+
+    test('o assunto que continua na frase seguinte não sai', () {
+      expect(removed('Era a geladeira. | A geladeira estava aberta.', hints: [(0, 3)]), isEmpty);
+      expect(removed('Alguém entrou no quarto | Nenhum deles entrou no quarto.', hints: [(0, 4)]), hasLength(1));
     });
 
     test('uma lista não sai, mesmo com o som parecido', () {

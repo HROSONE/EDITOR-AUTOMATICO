@@ -142,6 +142,17 @@ void main() {
     expect(recording.heard, hasLength(4));
   });
 
+  test('a letra maiúscula segue o ponto da frase de antes', () async {
+    final recording = Recording(20000, [
+      (1000, 3000, 'depois disso,'), (4000, 6000, 'Ele foi para casa.'), (7000, 9000, 'o vento parou'),
+      (10000, 12000, 'Maria chegou...'), (13000, 15000, 'Mas não entrou.'),
+    ]);
+    final heard = await recording.hearAll(const []);
+    expect(heard.cues.map((cue) => cue.text),
+      ['Depois disso,', 'ele foi para casa.', 'O vento parou', 'Maria chegou...', 'Mas não entrou.']);
+    expect(heard.cues[1].words.first.text, 'ele');
+  });
+
   test('um pedacinho de fala vai com a frase mais perto', () {
     final recording = Recording(12000, [(1000, 3000, 'Ele caiu'), (3300, 3500, 'e'), (4500, 7000, 'levantou.')]);
     expect(splitPhrases(recording.samples, recording.speech, const []), hasLength(2));

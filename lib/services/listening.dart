@@ -293,7 +293,27 @@ Future<Heard> hear(Float32List samples, List<TimeRange> speech, List<Restart> hi
   final words = [for (final cue in cues) ...cue.words]..sort((a, b) => a.start.compareTo(b.start));
   final retakes = await _findRetakes(words, speech, hints);
   onProgress(1);
-  return (cues: cuesOutside(cues, [for (final retake in retakes) retake.range]), retakes: retakes);
+  return (cues: _joinSentences(cuesOutside(cues, [for (final retake in retakes) retake.range])), retakes: retakes);
+}
+
+/// Cada frase foi ouvida sozinha, e o Whisper não soube se ela começava ali ou
+/// continuava a de antes. Aqui a letra maiúscula segue o ponto: "Depois disso, ele".
+List<RecognizedCue> _joinSentences(List<RecognizedCue> cues) {
+  final result = <RecognizedCue>[];
+  for (final cue in cues) {
+    final word = cue.words.first.text, before = result.lastOrNull?.words.last.text;
+    final String fixed;
+    if (before == null || endsSentence(before) && !before.endsWith('..') && !before.endsWith('…')) {
+      fixed = word[0].toUpperCase() + word.substring(1);
+    } else {
+      fixed = !endsSentence(before) && isSmallWord(word) ? word.toLowerCase() : word;
+    }
+    result.add(fixed == word || !cue.text.startsWith(word) ? cue : RecognizedCue(start: cue.start, end: cue.end,
+      confidence: cue.confidence, text: fixed + cue.text.substring(word.length), words: [
+        CaptionWord(start: cue.words.first.start, end: cue.words.first.end, text: fixed), ...cue.words.skip(1),
+      ]));
+  }
+  return result;
 }
 
 /// O Whisper conta a pausa como começo da palavra que vem depois dela. Aqui cada
