@@ -15,6 +15,7 @@ import '../studio/palette.dart';
 import '../studio/studio_files.dart';
 import '../studio/studio_page.dart';
 import '../studio/studio_project.dart';
+import '../widgets/share_app_sheet.dart';
 import '../widgets/update_banner.dart';
 import 'narration_page.dart';
 import 'video_editor_page.dart';
@@ -259,7 +260,7 @@ class _EditorHomePageState extends State<EditorHomePage> {
     ])));
 
   Widget _hero() => Stack(children: [
-    const Positioned(left: 0, right: 0, top: 0, bottom: 64, child: CustomPaint(painter: _Grid())),
+    const Positioned(left: 0, right: 0, top: 0, bottom: 122, child: CustomPaint(painter: _Grid())),
     Padding(padding: EdgeInsets.fromLTRB(20, MediaQuery.paddingOf(context).top + 14, 20, 0), child: Column(
       crossAxisAlignment: CrossAxisAlignment.start, children: [
         const UpdateBanner(),
@@ -282,6 +283,15 @@ class _EditorHomePageState extends State<EditorHomePage> {
             text: 'Narração pronta, sem pausas', color: Palette.paper, ink: Palette.navy,
             busy: _busy == _Busy.audio, onTap: _busy == _Busy.none ? _createAudio : null)),
         ]),
+        const SizedBox(height: 12),
+        Material(color: Palette.surface, borderRadius: BorderRadius.circular(14), clipBehavior: Clip.antiAlias,
+          child: InkWell(onTap: () => showShareApp(context), child: const Padding(padding: EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+            child: Row(children: [
+              Icon(Icons.share_outlined, size: 20, color: Palette.paper),
+              SizedBox(width: 12),
+              Expanded(child: Text('Compartilhar app', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600))),
+              Icon(Icons.chevron_right, size: 20, color: Palette.muted),
+            ])))),
       ])),
   ]);
 }

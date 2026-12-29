@@ -2,7 +2,7 @@
 
 Aplicativo Flutter Android-first para editar vídeos e narrações com processamento local.
 
-## Estado atual — versão 0.11.0
+## Estado atual — versão 0.11.1
 
 - Tela inicial com “Criar vídeo” e “Só áudio”, e os projetos em quadradinhos com capa e duração (`pages/home_page.dart`, `project_covers.dart`). Projetos de versões anteriores abrem nas telas antigas, sem mudança.
 - Editor com linha do tempo (`lib/studio/`): vários vídeos e fotos em fila, narração e música embaixo, vídeos e imagens por cima, dividir, aparar pela borda, trocar de lugar, volume, formato da tela, desfazer e refazer. Tudo fica em `studio.json`, e nada mexe nos arquivos originais.
@@ -26,6 +26,7 @@ Aplicativo Flutter Android-first para editar vídeos e narrações com processam
 - Lugar da legenda: em cima, no meio, embaixo ou arrastada com o dedo.
 - Tela cheia no vídeo original e no vídeo final.
 - Atualização pelo próprio app, baixando só o código (ver abaixo).
+- “Compartilhar app”, na tela inicial, manda o link do instalador ou o próprio arquivo, sempre da versão mais nova.
 - Download sob demanda do modelo Whisper Grande (large-v3-turbo, 574 MB) ou Leve (small, 190 MB); depois do download, a inferência funciona offline.
 - Exportação e compartilhamento do SRT.
 - Aplicação dos cortes planejados, concatenação de vídeo/áudio e queima das legendas no MP4.
