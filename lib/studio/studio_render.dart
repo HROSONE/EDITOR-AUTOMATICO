@@ -141,9 +141,8 @@ class StudioRender {
     final motion = part.motion!;
     final width = canvas.width.toInt(), height = canvas.height.toInt();
     final fps = rate.expression;
-    final aspect = project.mediaOf(motion.clip).aspect;
-    final wide = motion.clip.fill == aspect > canvas.aspectRatio;
-    final fitted = wide ? Size(canvas.height * aspect, canvas.height) : Size(canvas.width, canvas.width / aspect);
+    final media = project.mediaOf(motion.clip);
+    final fitted = motion.fitted * canvas.width;
     final poses = [
       for (var frame = part.from; frame < part.to; frame++)
         motion.poseAt(Duration(microseconds: (frame * Duration.microsecondsPerSecond / rate.value).round()) - part.start),
@@ -166,11 +165,12 @@ class StudioRender {
       lefts.add((floorWidth / 2 + (pose.x * c + pose.y * s) * width - w / 2).round());
       tops.add((floorHeight / 2 + (pose.y * c - pose.x * s) * width - h / 2).round());
     }
+    final crop = _cropped(media, widths, heights, lefts, tops, floorWidth, floorHeight);
     final angle = valueByFrame([for (final pose in poses) pose.turn], rate.value, (turn) => turn.toStringAsFixed(5));
     // yuva444p é o formato que o overlay pede. Com outro, o FFmpeg põe sozinho um
     // conversor no meio, que prende a imagem no tamanho do primeiro quadro.
     return [
-      '$opened,${photo ? 'tpad=stop=-1:stop_mode=clone,setpts=N/($fps*TB),' : ''}setsar=1,'
+      '$opened,${photo ? 'tpad=stop=-1:stop_mode=clone,setpts=N/($fps*TB),' : ''}setsar=1,$crop'
           "scale=w='${valueByFrame(widths, rate.value)}':h='${valueByFrame(heights, rate.value)}':flags=bicubic:eval=frame:"
           '${photo ? '' : 'in_color_matrix=bt709:'}out_color_matrix=bt709,format=yuva444p,settb=AVTB,setpts=N/($fps*TB)[moved]',
       'color=black:s=${floorWidth}x$floorHeight:r=$fps,format=yuv444p,setparams=colorspace=bt709,'
@@ -179,6 +179,41 @@ class StudioRender {
           'eof_action=repeat,format=yuv420p'
           "${turns ? ",rotate=a='$angle':ow=$width:oh=$height:c=black" : ''}",
     ];
+  }
+
+  /// Num enquadramento bem fechado, tira antes o que fica fora da tela, para o
+  /// celular não aumentar uma imagem enorme à toa. Acerta as medidas para o que sobra.
+  String _cropped(StudioMedia media, List<int> widths, List<int> heights, List<int> lefts, List<int> tops,
+    int floorWidth, int floorHeight) {
+    if (media.width < 64 || media.height < 64) return '';
+    if (widths.reduce(max) * heights.reduce(max) < floorWidth * floorHeight * 1.6) return '';
+
+    /// O começo e o tamanho do que aparece num lado da imagem, em pontos do arquivo.
+    (int, List<int>) side(int source, List<int> sizes, List<int> starts, int floor) {
+      final froms = <int>[];
+      var most = 2;
+      for (var i = 0; i < sizes.length; i++) {
+        final scale = source / sizes[i];
+        final from = max(0, ((-starts[i]) * scale).floor() - 4) ~/ 2 * 2;
+        final to = min(source, ((floor - starts[i]) * scale).ceil() + 4);
+        froms.add(from);
+        most = max(most, to - from);
+      }
+      final kept = min(source, (most + 1) ~/ 2 * 2);
+      return (kept, [for (final from in froms) from.clamp(0, (source - kept) ~/ 2 * 2)]);
+    }
+
+    final (wide, across) = side(media.width, widths, lefts, floorWidth);
+    final (high, down) = side(media.height, heights, tops, floorHeight);
+    if (wide * high > media.width * media.height * 0.8) return '';
+    for (var i = 0; i < widths.length; i++) {
+      final sx = widths[i] / media.width, sy = heights[i] / media.height;
+      lefts[i] += (across[i] * sx).round();
+      tops[i] += (down[i] * sy).round();
+      widths[i] = max(2, (wide * sx).round());
+      heights[i] = max(2, (high * sy).round());
+    }
+    return "crop=w=$wide:h=$high:x='${valueByFrame(across, rate.value)}':y='${valueByFrame(down, rate.value)}',";
   }
 
   /// O clarão ou o escuro de uma transição, no começo e no fim do item.

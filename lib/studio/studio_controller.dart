@@ -21,6 +21,8 @@ import 'assembly.dart';
 import 'auto_motion.dart';
 import 'effect_list.dart';
 import 'effect_pack.dart';
+import 'follow.dart';
+import 'follow_search.dart';
 import 'keep_ranges.dart';
 import 'media_tools.dart';
 import 'motion.dart';
@@ -31,6 +33,10 @@ import 'studio_player.dart';
 import 'studio_project.dart';
 import 'studio_render.dart';
 import 'style_plan.dart';
+import 'tracker.dart' show TrackStop;
+
+/// 1:07
+String clockText(Duration at) => '${at.inMinutes}:${(at.inSeconds % 60).toString().padLeft(2, '0')}';
 
 /// Um trabalho demorado, com o andamento.
 typedef StudioJob = ({String title, String stage, double? progress});
@@ -474,6 +480,80 @@ class StudioController extends ChangeNotifier {
     final span = freeSpan(motion, placeIn(clip));
     change(clip.copyWith(moves: [...clip.moves,
       ClipMove(kind: kind, span: TimeRange(clip.sourceOf(span.start), clip.sourceUntil(span.end)))]));
+  }
+
+  // ---- Seguir um personagem
+
+  FollowMark? _mark;
+  FollowSearch? _seeking;
+
+  /// O círculo em cima de quem a pessoa quer seguir. Só vale na hora em que foi posto.
+  FollowMark? get mark {
+    final mark = _mark;
+    final motion = motionHere;
+    if (mark == null || motion == null || motion.clip.id != mark.clip) return null;
+    return (motion.clip.sourceOf(placeIn(motion.clip)) - mark.source).inMilliseconds.abs() <= 60 ? mark : null;
+  }
+
+  void setMark(FollowMark? mark) {
+    if (identical(mark, _mark)) return;
+    _mark = mark;
+    _tell();
+  }
+
+  /// Segue quem está dentro do círculo, daqui até o fim do vídeo. Devolve o que contar.
+  Future<String?> follow() async {
+    final mark = this.mark;
+    final clip = mark == null ? null : _project.find(mark.clip);
+    if (mark == null || clip is! MainClip) return 'Toque no vídeo, em cima de quem você quer seguir.';
+    final motion = motionOfClip(clip.id)!;
+    final media = _project.mediaOf(clip);
+    // Num vídeo deitado numa tela em pé, encher a tela já é bem perto.
+    final cover = max(1 / motion.fitted.width, motion.tall / motion.fitted.height);
+    final zoom = clip.follows.lastOrNull?.zoom ?? (cover > 1.2 ? Follow.leastZoom : 1.5);
+    Follow? found;
+    final problem = await _work('Seguindo o personagem', (stage, progress) async {
+      stage('Fica tudo no celular.');
+      final search = _seeking = FollowSearch(files, media, mark, clip.keep.last.end);
+      try {
+        found = await search.run(zoom: zoom, onProgress: progress);
+      } finally {
+        _seeking = null;
+      }
+    });
+    if (problem != null || _gone) return problem;
+    final next = found;
+    final now = _project.find(clip.id);
+    if (now is! MainClip) return null;
+    if (next == null) return 'Não consegui seguir. Ponha o círculo em cima do rosto, ou de algo bem diferente do fundo.';
+    _mark = null;
+    edit(_project.replacing(now.id, [now.copyWith(follows: withFollow(now.follows, next))]));
+    if (next.stop == null) {
+      // Já com a imagem perto dele, para dar para ver e ajustar a aproximação.
+      final settled = now.placeOf(next.span.start) + ClipMotion.settling;
+      player.seek(_project.startOf(now) + (settled < now.duration ? settled : now.placeOf(next.span.start)));
+      return 'Pronto, segui até o fim. Aperte o play para ver.';
+    }
+    // Para bem onde acabou, pronto para marcar de novo.
+    final at = _project.startOf(now) + now.placeOf(next.span.end);
+    player.seek(at);
+    final when = clockText(at);
+    return next.stop == TrackStop.scene
+        ? 'Segui até $when, onde a cena muda. Para continuar, marque de novo.'
+        : 'Segui até $when e ali perdi de vista. Para continuar, marque de novo.';
+  }
+
+  /// O quanto a imagem fica perto de quem ela segue.
+  void setFollowZoom(String id, double zoom, {bool dragging = false}) {
+    final item = _project.find(id);
+    if (item is! MainClip) return;
+    final next = item.copyWith(follows: [for (final follow in item.follows) follow.withZoom(zoom)]);
+    dragging ? drag(grab().replacing(id, [next])) : edit(_project.replacing(id, [next]));
+  }
+
+  void stopFollowing(String id) {
+    final item = _project.find(id);
+    if (item is MainClip && item.follows.isNotEmpty) change(item.copyWith(follows: const []));
   }
 
   bool get hasMoves => _project.clips.any((clip) => clip.moves.isNotEmpty);
@@ -989,6 +1069,7 @@ class StudioController extends ChangeNotifier {
     if (search == null || _assembling) ears.cancel();
     eyes.cancel();
     stylist.cancel();
+    _seeking?.cancel();
     files.tools.cancel();
     _stop(_front);
     if (_assembling) _stop(_back);

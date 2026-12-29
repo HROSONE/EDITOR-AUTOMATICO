@@ -667,6 +667,15 @@ class _TimelinePainter extends CustomPainter {
   void _moves(Canvas canvas, Size size, _Box box, Rect rect) {
     final motion = c.motionOfClip(box.item!.id);
     if (motion == null) return;
+    // Uma linha azul por cima de onde a imagem segue alguém.
+    for (final item in motion.follows) {
+      final left = max(rect.left + 2, rect.left + item.from.inMicroseconds / 1e6 * view._scale);
+      final right = min(rect.right - 2, rect.left + item.to.inMicroseconds / 1e6 * view._scale);
+      if (right > left) {
+        canvas.drawLine(Offset(left, rect.bottom - 3), Offset(right, rect.bottom - 3),
+          Paint()..color = Palette.blue..strokeWidth = 4..strokeCap = StrokeCap.round);
+      }
+    }
     for (final item in motion.moves) {
       final left = rect.left + item.from.inMicroseconds / 1e6 * view._scale;
       final width = (item.to - item.from).inMicroseconds / 1e6 * view._scale;

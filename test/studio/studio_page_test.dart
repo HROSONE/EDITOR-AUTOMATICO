@@ -215,8 +215,56 @@ void main() {
     await settle(2);
     expect(c().project.clips.length, 3);
 
+    // Seguir: um toque põe o círculo, e a imagem passa a acompanhar dali em diante.
+    final followed = c().project.clips.first;
+    c().select(followed.id);
+    c().player.seek(ms(300));
+    await settle(2);
+    await tester.drag(find.text('Velocidade'), const Offset(-160, 0));
+    await settle(2);
+    await tester.tap(find.text('Seguir'));
+    await settle(3);
+    expect(find.textContaining('Toque no vídeo, em cima'), findsOneWidget);
+    final stage = tester.getRect(find.byType(StudioStage));
+    await tester.tapAt(stage.center + const Offset(0, -20));
+    await settle(3);
+    expect(c().mark, isNotNull);
+    await draw('c3-seguir-marcar');
+    // O dedo leva o círculo.
+    final spot = c().mark!.place;
+    await tester.dragFrom(stage.center, const Offset(0, 40));
+    await settle(2);
+    expect(c().mark!.place.dy, greaterThan(spot.dy));
+    await tester.runAsync(() async {
+      await tester.tap(find.text('Seguir a partir daqui'));
+      for (var i = 0; i < 200 && (i < 3 || c().job != null); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+    });
+    await settle(4);
+    final path = (c().project.clips.first).follows.single;
+    expect(path.span.start, followed.sourceOf(ms(300)));
+    expect(c().player.playing, isFalse);
+    ScaffoldMessenger.of(tester.element(find.byType(StudioStage))).clearSnackBars();
+    await settle(8);
+    await draw('c4-seguindo');
+    await tester.drag(find.byType(Slider), const Offset(60, 0));
+    await settle(2);
+    expect(c().project.clips.first.follows.single.zoom, isNot(path.zoom));
+    await tester.tap(find.byTooltip('Desfazer'));
+    await settle(2);
+    expect(c().project.clips.first.follows.single.zoom, path.zoom);
+    await tester.tap(find.text('Parar de seguir'));
+    await settle(2);
+    expect(c().project.clips.first.follows, isEmpty);
+    await tester.tap(find.text('Pronto'));
+    c().player.seek(Duration.zero);
+    await settle(3);
+
     // A velocidade: um toque deixa o vídeo mais curto, e a barra é uma edição só.
     c().select(c().project.clips.first.id);
+    await settle(2);
+    await tester.ensureVisible(find.text('Velocidade'));
     await settle(2);
     await tester.tap(find.text('Velocidade'));
     await settle(3);

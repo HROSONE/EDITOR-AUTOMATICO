@@ -7,7 +7,9 @@ import 'package:video_player/video_player.dart';
 
 import '../services/caption_look.dart';
 import '../widgets/caption_painter.dart';
+import 'follow.dart';
 import 'motion.dart';
+import 'palette.dart';
 import 'studio_controller.dart';
 import 'studio_files.dart';
 import 'studio_project.dart';
@@ -15,12 +17,16 @@ import 'studio_project.dart';
 /// A prévia: o vídeo do jeito que vai sair. Dá para arrastar a legenda e as
 /// camadas com o dedo, e aumentar uma camada com dois dedos.
 class StudioStage extends StatefulWidget {
-  const StudioStage({super.key, required this.controller, this.touchable = true, this.showCaption = false});
+  const StudioStage({super.key, required this.controller, this.touchable = true, this.showCaption = false,
+    this.marking});
   final StudioController controller;
   final bool touchable;
 
   /// Mostra a legenda mais perto mesmo numa hora sem fala, para escolher a cara dela.
   final bool showCaption;
+
+  /// O vídeo em que um toque põe o círculo em cima de quem vai ser seguido.
+  final String? marking;
 
   @override
   State<StudioStage> createState() => _StudioStageState();
@@ -156,7 +162,32 @@ class _StudioStageState extends State<StudioStage> with SingleTickerProviderStat
       block.bounds.bottom * scale).inflate(14).contains(point);
   }
 
+  /// O vídeo em que se está marcando, quando a prévia está em cima dele.
+  ClipMotion? get _target {
+    final motion = widget.marking == null ? null : _c.motionHere;
+    return motion?.clip.id == widget.marking ? motion : null;
+  }
+
+  Offset _inWidths(Offset point, Size box) => Offset(point.dx - box.width / 2, point.dy - box.height / 2) / box.width;
+
+  /// O tamanho do círculo na tela, em larguras dela, para cada largura da imagem.
+  double _reach(ClipMotion motion) => motion.fitted.width * motion.poseAt(_c.placeIn(motion.clip)).zoom;
+
+  void _putMark(Offset point, Size box) {
+    _c.player.pause();
+    final motion = _target;
+    if (motion == null) return;
+    final at = _c.placeIn(motion.clip);
+    final place = motion.placeUnder(_inWidths(point, box), at);
+    if (place.dx < 0 || place.dx > 1 || place.dy < 0 || place.dy > 1) return;
+    _c.setMark(FollowMark(clip: motion.clip.id, source: motion.clip.sourceOf(at), place: place,
+      size: _c.mark?.size ?? FollowMark.usual / _reach(motion)));
+  }
+
+  FollowMark? _pinching;
+
   void _tap(Offset point, Size box) {
+    if (widget.marking != null) return _putMark(point, box);
     final layer = _layerAt(point, box);
     if (layer != null && layer.id != _c.selected?.id) {
       _c.select(layer.id);
@@ -168,6 +199,12 @@ class _StudioStageState extends State<StudioStage> with SingleTickerProviderStat
   }
 
   void _start(ScaleStartDetails details, Size box) {
+    if (widget.marking != null) {
+      if (_c.mark == null) _putMark(details.pointerCount < 2 ? _down : details.localFocalPoint, box);
+      _pinching = _c.mark;
+      _moved = Offset.zero;
+      return;
+    }
     final chosen = _c.selected;
     final from = details.pointerCount < 2 ? _down : details.localFocalPoint;
     if (details.pointerCount < 2 && _onCaption(from, box)) {
@@ -200,6 +237,17 @@ class _StudioStageState extends State<StudioStage> with SingleTickerProviderStat
   }
 
   void _update(ScaleUpdateDetails details, Size box) {
+    if (widget.marking != null) {
+      final first = _pinching;
+      final motion = _target;
+      if (first == null || motion == null) return;
+      _moved += details.focalPointDelta;
+      final at = _c.placeIn(motion.clip);
+      final place = motion.placeUnder(motion.screenOf(first.place, at) + _moved / box.width, at);
+      final reach = _reach(motion);
+      return _c.setMark(first.copyWith(place: Offset(place.dx.clamp(0.0, 1.0), place.dy.clamp(0.0, 1.0)),
+        size: (first.size * details.scale * reach).clamp(FollowMark.smallest, FollowMark.largest) / reach));
+    }
     if (_dragging case final now?) {
       setState(() => _dragging = CaptionPlace((now.x + details.focalPointDelta.dx / box.width).clamp(0.0, 1.0),
         (now.y + details.focalPointDelta.dy / box.height).clamp(0.0, 1.0)));
@@ -226,6 +274,7 @@ class _StudioStageState extends State<StudioStage> with SingleTickerProviderStat
   }
 
   void _end() {
+    _pinching = null;
     if (_dragging case final moved?) {
       // Quase no meio da largura é no meio.
       final x = (moved.x - 0.5).abs() < 0.04 ? 0.5 : moved.x;
@@ -318,6 +367,16 @@ class _StudioStageState extends State<StudioStage> with SingleTickerProviderStat
             : video != null ? VideoPlayer(video) : _thumb(media, Duration.zero, BoxFit.fill)));
   }
 
+  /// O círculo de quem vai ser seguido.
+  Widget _circle(Size box) => ValueListenableBuilder(valueListenable: _c.player.position, builder: (context, _, __) {
+    final mark = _c.mark;
+    final motion = _target;
+    if (mark == null || motion == null) return const SizedBox.expand();
+    final at = motion.screenOf(mark.place, _c.placeIn(motion.clip));
+    return IgnorePointer(child: CustomPaint(size: Size.infinite, painter: _MarkPainter(
+      Offset(box.width / 2 + at.dx * box.width, box.height / 2 + at.dy * box.width), mark.size * _reach(motion) * box.width / 2)));
+  });
+
   @override
   Widget build(BuildContext context) => AnimatedBuilder(animation: _changes, builder: (context, _) {
     final canvas = _c.project.canvas;
@@ -338,6 +397,7 @@ class _StudioStageState extends State<StudioStage> with SingleTickerProviderStat
             return RepaintBoundary(child: CustomPaint(size: Size.infinite, painter: CaptionPainter(
               block: showing.block, look: _c.project.look, at: showing.at, video: canvas)));
           })),
+        if (widget.marking != null) Positioned.fill(child: _circle(box)),
       ])));
       if (!widget.touchable) return stage;
       return Listener(onPointerDown: (event) => _down = event.localPosition, child: GestureDetector(
@@ -349,4 +409,23 @@ class _StudioStageState extends State<StudioStage> with SingleTickerProviderStat
         child: stage));
     })));
   });
+}
+
+class _MarkPainter extends CustomPainter {
+  const _MarkPainter(this.center, this.radius);
+  final Offset center;
+  final double radius;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // O escuro por baixo deixa o círculo visível também num fundo branco.
+    for (final (color, width) in [(Colors.black54, 5.0), (Colors.white, 2.5)]) {
+      canvas.drawCircle(center, radius, Paint()..color = color..style = PaintingStyle.stroke..strokeWidth = width);
+    }
+    canvas.drawCircle(center, 6, Paint()..color = Colors.white);
+    canvas.drawCircle(center, 4, Paint()..color = Palette.red);
+  }
+
+  @override
+  bool shouldRepaint(_MarkPainter old) => old.center != center || old.radius != radius;
 }

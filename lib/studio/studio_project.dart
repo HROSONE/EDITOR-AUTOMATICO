@@ -6,6 +6,7 @@ import '../services/caption_words.dart';
 import '../services/edit_timeline.dart';
 import '../services/narration_service.dart';
 import 'keep_ranges.dart';
+import 'follow.dart';
 import 'motion.dart';
 
 enum MediaKind { video, photo, sound }
@@ -128,13 +129,14 @@ abstract class StudioItem {
 class MainClip extends StudioItem {
   const MainClip({required super.id, required super.media, required super.keep, super.volume = 1, super.speed,
     this.fill = false,
-    this.moves = const [], this.points = const [], this.join});
+    this.moves = const [], this.points = const [], this.follows = const [], this.join});
 
   factory MainClip.fromJson(Map<String, dynamic> json) => MainClip(
     id: json['id'] as String, media: json['media'] as String, keep: _ranges(json['keep']),
     volume: (json['volume'] as num).toDouble(), speed: _speed(json['speed']), fill: json['fill'] == true,
     moves: [for (final item in json['moves'] as List? ?? const []) ClipMove.fromJson(Map<String, dynamic>.from(item as Map))],
     points: [for (final item in json['points'] as List? ?? const []) Keyframe.fromJson(Map<String, dynamic>.from(item as Map))],
+    follows: [for (final item in json['follows'] as List? ?? const []) Follow.fromJson(Map<String, dynamic>.from(item as Map))],
     join: JoinKind.fromName(json['join']));
 
   /// Verdadeiro para encher a tela, mesmo cortando as beiradas.
@@ -146,16 +148,19 @@ class MainClip extends StudioItem {
   /// Os pontos marcados à mão.
   final List<Keyframe> points;
 
+  /// Os personagens que a imagem acompanha, na ordem do tempo, sem se cruzarem.
+  final List<Follow> follows;
+
   /// A transição para o vídeo seguinte.
   final JoinKind? join;
 
   MainClip copyWith({String? id, List<TimeRange>? keep, double? volume, double? speed, bool? fill,
-    List<ClipMove>? moves, List<Keyframe>? points}) => MainClip(
+    List<ClipMove>? moves, List<Keyframe>? points, List<Follow>? follows}) => MainClip(
       id: id ?? this.id, media: media, keep: keep ?? this.keep, volume: volume ?? this.volume,
       speed: speed ?? this.speed, fill: fill ?? this.fill,
-      moves: moves ?? this.moves, points: points ?? this.points, join: join);
+      moves: moves ?? this.moves, points: points ?? this.points, follows: follows ?? this.follows, join: join);
   MainClip withJoin(JoinKind? join) => MainClip(id: id, media: media, keep: keep, volume: volume, speed: speed,
-    fill: fill, moves: moves, points: points, join: join);
+    fill: fill, moves: moves, points: points, follows: follows, join: join);
   @override
   MainClip withKeep(List<TimeRange> keep) => copyWith(keep: keep);
   @override
@@ -169,6 +174,7 @@ class MainClip extends StudioItem {
     ...super.toJson(), 'fill': fill,
     if (moves.isNotEmpty) 'moves': [for (final move in moves) move.toJson()],
     if (points.isNotEmpty) 'points': [for (final point in points) point.toJson()],
+    if (follows.isNotEmpty) 'follows': [for (final follow in follows) follow.toJson()],
     if (join != null) 'join': join!.name,
   };
 }

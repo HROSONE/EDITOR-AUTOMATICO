@@ -2,7 +2,9 @@ import 'dart:math';
 import 'dart:ui';
 
 import '../services/edit_timeline.dart';
+import 'follow.dart';
 import 'studio_project.dart';
+import 'tracker.dart';
 
 /// Como a imagem está na tela: aumentada, virada e puxada para um lado. A prévia
 /// e o vídeo pronto usam a mesma conta. As distâncias são em larguras da tela, a
@@ -165,10 +167,19 @@ enum JoinKind {
 /// Tudo o que mexe na imagem de um item da faixa principal, com os tempos já
 /// contados do começo dele na linha do tempo.
 class ClipMotion {
-  ClipMotion(this.clip, {this.before, this.after, required this.tall}) : duration = clip.duration {
+  ClipMotion(this.clip, {this.before, this.after, required this.tall, required double aspect}) : duration = clip.duration,
+    fitted = clip.fill == aspect * tall > 1 ? Size(tall * aspect, tall) : Size(1, 1 / aspect) {
+    for (final follow in clip.follows) {
+      final from = clip.placeOf(follow.span.start), to = clip.placeOf(follow.span.end);
+      if (to > from) follows.add((follow: follow, from: from, to: to));
+    }
     for (final move in clip.moves) {
       final from = clip.placeOf(move.span.start), to = clip.placeOf(move.span.end);
-      if (to - from >= const Duration(milliseconds: 40)) moves.add((move: move, from: from, to: to));
+      // Quem a imagem acompanha já está no meio da tela, e o zoom vai para ele.
+      final centered = follows.any((item) => from < item.to && to > item.from);
+      if (to - from >= const Duration(milliseconds: 40)) {
+        moves.add((move: centered ? move.copyWith(focus: const Offset(0.5, 0.5)) : move, from: from, to: to));
+      }
     }
     moves.sort((a, b) => a.from.compareTo(b.from));
     for (final (index, point) in clip.points.indexed) {
@@ -192,14 +203,18 @@ class ClipMotion {
   /// A altura da tela em larguras.
   final double tall;
   final Duration duration;
+
+  /// O tamanho da imagem parada, em larguras da tela.
+  final Size fitted;
   late final Duration joinLength;
+  final follows = <({Follow follow, Duration from, Duration to})>[];
   final moves = <({ClipMove move, Duration from, Duration to})>[];
   final points = <({int index, Duration at, Pose pose})>[];
   final _seams = <Duration>[];
 
   static const _blend = Duration(milliseconds: 260);
 
-  bool get moving => moves.isNotEmpty || points.any((point) => !point.pose.isStill) ||
+  bool get moving => follows.isNotEmpty || moves.isNotEmpty || points.any((point) => !point.pose.isStill) ||
       (before != null && before!.light == 0) || (after != null && after!.light == 0);
 
   Pose _moved(Duration at) {
@@ -223,6 +238,65 @@ class ClipMotion {
     return Pose.mix(end(index - 1), pose, _rush((at - now.from).inMicroseconds / _blend.inMicroseconds)).covering(tall);
   }
 
+  /// O tempo que a imagem leva para chegar perto de quem ela segue.
+  static const settling = Duration(milliseconds: 500);
+  static const _ease = settling, _touch = Duration(milliseconds: 100);
+
+  /// O enquadramento de um personagem: ele no meio, sem nunca passar da beirada.
+  Pose _framed(int index, Duration at) {
+    final (:follow, :from, :to) = follows[index];
+    final now = at < from ? from : at;
+    // No fim de um trecho a hora não pode pular para depois do corte.
+    final source = now >= to ? clip.sourceUntil(to) : clip.sourceOf(now);
+    // A folga cobre os arredondamentos do vídeo pronto.
+    const spare = 0.0015;
+    final zoom = max(1 / fitted.width, tall / fitted.height) * follow.zoom * 1.004;
+    final wide = fitted.width * zoom, high = fitted.height * zoom;
+    final sideways = max(0.0, wide / 2 - 0.5 - spare), upward = max(0.0, high / 2 - tall / 2 - spare);
+    final moved = follow.at(source, (place) => Offset(((0.5 - place.dx) * wide).clamp(-sideways, sideways),
+      ((0.5 - place.dy) * high).clamp(-upward, upward)));
+    return Pose(zoom: zoom, x: moved.dx, y: moved.dy);
+  }
+
+  Pose _followed(Duration at, [int? which]) {
+    final index = which ?? follows.lastIndexWhere((item) => item.from <= at);
+    if (index < 0) return Pose.still;
+    final (:follow, :from, :to) = follows[index];
+    final goesOn = index + 1 < follows.length && follows[index + 1].from - to <= _touch;
+    final cut = follow.stop == TrackStop.scene;
+    final Pose pose;
+    if (at < to || goesOn || to >= duration - _touch) {
+      pose = _framed(index, at < to ? at : to);
+    } else {
+      pose = cut ? Pose.still
+          : Pose.mix(_framed(index, to), Pose.still, _soft((at - to).inMicroseconds / _ease.inMicroseconds));
+    }
+    if (at - from >= _ease || from <= _touch) return pose;
+    if (index > 0 && follows[index - 1].follow.stop == TrackStop.scene && from - follows[index - 1].to <= _touch) return pose;
+    return Pose.mix(_followed(at, index - 1), pose, _soft((at - from).inMicroseconds / _ease.inMicroseconds));
+  }
+
+  /// O personagem que a imagem acompanha nesta hora.
+  ({Follow follow, Duration from, Duration to})? followAt(Duration at) =>
+      follows.where((item) => at >= item.from && (at < item.to || at >= duration && item.to >= duration)).firstOrNull;
+
+  /// O lugar da imagem, de 0 a 1, que está em [screen] nesta hora. A tela é
+  /// contada em larguras, a partir do meio.
+  Offset placeUnder(Offset screen, Duration at) {
+    final pose = poseAt(at);
+    final dx = screen.dx - pose.x, dy = screen.dy - pose.y;
+    final c = cos(pose.turn), s = sin(pose.turn);
+    return Offset((dx * c + dy * s) / pose.zoom / fitted.width + 0.5, (dy * c - dx * s) / pose.zoom / fitted.height + 0.5);
+  }
+
+  /// O contrário de [placeUnder].
+  Offset screenOf(Offset place, Duration at) {
+    final pose = poseAt(at);
+    final x = (place.dx - 0.5) * fitted.width * pose.zoom, y = (place.dy - 0.5) * fitted.height * pose.zoom;
+    final c = cos(pose.turn), s = sin(pose.turn);
+    return Offset(x * c - y * s + pose.x, x * s + y * c + pose.y);
+  }
+
   /// Onde os pontos marcados à mão põem a imagem.
   Pose markedAt(Duration at) {
     if (points.isEmpty) return Pose.still;
@@ -239,6 +313,7 @@ class ClipMotion {
   /// A posição da imagem depois de [at] do começo deste item.
   Pose poseAt(Duration at) {
     var pose = markedAt(at).after(_moved(at));
+    if (follows.isNotEmpty) pose = pose.after(_followed(at));
     if (before case final join?) {
       final near = _near(at);
       if (near > 0) pose = join.poseAt(near, leaving: false, tall: tall).after(pose);
@@ -268,7 +343,7 @@ List<ClipMotion> motionOf(StudioProject project) {
   final clips = project.clips;
   return [
     for (final (index, clip) in clips.indexed)
-      ClipMotion(clip, tall: canvas.height / canvas.width,
+      ClipMotion(clip, tall: canvas.height / canvas.width, aspect: project.mediaOf(clip).aspect,
         before: index == 0 ? null : clips[index - 1].join, after: index == clips.length - 1 ? null : clip.join),
   ];
 }
