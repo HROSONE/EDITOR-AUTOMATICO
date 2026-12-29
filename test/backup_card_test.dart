@@ -1,0 +1,62 @@
+import 'dart:io';
+
+import 'package:editor_automatico/services/project_store.dart';
+import 'package:editor_automatico/widgets/backup_card.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  testWidgets('guarda em Downloads, e volta depois de instalar o app de novo', (tester) async {
+    await tester.runAsync(() async {
+      final root = await Directory.systemTemp.createTemp('cartao');
+      final downloads = await Directory('${root.path}/Download').create();
+      var phone = 'antes';
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('plugins.flutter.io/path_provider'),
+        (call) async => (await Directory('${root.path}/$phone/${call.method}').create(recursive: true)).path);
+      SharedPreferences.setMockInitialValues({});
+      final studio = File('${root.path}/antes/getApplicationSupportDirectory/automatic_editor/7/studio.json');
+      await studio.create(recursive: true);
+      await studio.writeAsString('{}');
+      await ProjectStore().save([VideoProject(id: '7', title: 'Meu vídeo', path: studio.path, addedAt: DateTime(2026), isStudio: true)]);
+
+      Future<void> until(Pattern text) async {
+        for (var i = 0; i < 200 && find.textContaining(text).evaluate().isEmpty; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          await tester.pump();
+        }
+        expect(find.textContaining(text), findsOneWidget);
+      }
+      Widget card(String folder, {List<String>? sent}) => MaterialApp(home: Scaffold(body: SingleChildScrollView(
+        child: BackupCard(key: ValueKey(folder), downloads: folder, pick: () async => downloads.listSync().single.path,
+          send: (path) async { sent?.add(path); expect(File(path).existsSync(), isTrue); }))));
+
+      await tester.pumpWidget(card(downloads.path));
+      await tester.tap(find.text('Guardar agora'));
+      await until('1 projeto guardado em Downloads');
+      await tester.tap(find.text('Trazer de volta'));
+      await until('já estão no app');
+
+      // Onde Downloads não aceita, abre o compartilhar.
+      final sent = <String>[];
+      await tester.pumpWidget(card('${root.path}/nao-existe/Download', sent: sent));
+      await tester.tap(find.text('Guardar agora'));
+      await until('Confira se o arquivo chegou');
+      expect(sent.single, endsWith('.tar'));
+
+      // O app instalado do zero.
+      phone = 'depois';
+      SharedPreferences.setMockInitialValues({});
+      expect(await ProjectStore().load(), isEmpty);
+      await tester.pumpWidget(card(downloads.path));
+      await tester.tap(find.text('Trazer de volta'));
+      await until('1 projeto voltou.');
+      final back = (await ProjectStore().load()).single;
+      expect((back.title, back.isStudio), ('Meu vídeo', true));
+      expect(back.path, contains('/depois/'));
+      expect(downloads.listSync(), hasLength(1));
+      await root.delete(recursive: true);
+    });
+  });
+}

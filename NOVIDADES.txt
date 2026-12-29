@@ -1,1 +1,1 @@
-A tesoura agora pergunta: “Montar tudo” ou “Apenas cortes”. Montar tudo corta, põe legenda, zoom, giro, transição e efeitos sonoros, e você escolhe o que quer. Tem também keyframe, e em Ajustes o lugar da sua chave do Gemini.
+Agora dá para guardar todos os seus projetos num arquivo fora do app e trazer de volta depois. Fica em Ajustes, na engrenagem da tela inicial.

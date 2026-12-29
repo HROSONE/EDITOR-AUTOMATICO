@@ -7,6 +7,10 @@ permissions:
 jobs:
   efeitos:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        parte: [montar, guardar]
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -47,7 +51,7 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot-save
           script: |
-            touch /tmp/t/gemini.txt; python3 -u tool/ponta/gemini_de_mentira.py /tmp/t/gemini.txt > /tmp/t/servidor.txt 2>&1 & python3 -u tool/ponta/montar.py /tmp/t
+            touch /tmp/t/gemini.txt; python3 -u tool/ponta/gemini_de_mentira.py /tmp/t/gemini.txt > /tmp/t/servidor.txt 2>&1 & python3 -u tool/ponta/${{ matrix.parte }}.py /tmp/t
       - name: Pictures in the log
         if: always()
         run: |

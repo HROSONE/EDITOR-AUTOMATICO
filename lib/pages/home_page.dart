@@ -269,7 +269,11 @@ class _EditorHomePageState extends State<EditorHomePage> {
           IconButton.filled(tooltip: 'Ajustes', icon: const Icon(Icons.settings_outlined),
             style: IconButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Palette.navy,
               fixedSize: const Size.square(46), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
-            onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const SettingsPage()))),
+            onPressed: () async {
+              await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const SettingsPage()));
+              // Projetos guardados podem ter voltado.
+              unawaited(_loadProjects());
+            }),
         ]),
         const Text('Corta as pausas, tira as frases repetidas e põe a legenda por você.',
           style: TextStyle(color: Palette.navy, fontSize: 15.5, height: 1.32, fontWeight: FontWeight.w600)),
