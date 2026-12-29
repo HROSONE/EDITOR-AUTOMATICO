@@ -35,7 +35,7 @@ class RenderPart {
 
 /// Uma conta do FFmpeg que dá o valor certo em cada quadro. Procura pela metade,
 /// para uma lista grande não ficar lenta.
-String valueByFrame(List<num> values, [String Function(num value)? write]) {
+String valueByFrame(List<num> values, double rate, [String Function(num value)? write]) {
   final text = write ?? (value) => '$value';
   final steps = <(int, String)>[];
   for (final (index, value) in values.indexed) {
@@ -45,7 +45,7 @@ String valueByFrame(List<num> values, [String Function(num value)? write]) {
   String half(int from, int to) {
     if (to - from == 1) return steps[from].$2;
     final middle = (from + to) ~/ 2;
-    return 'if(lt(n\\,${steps[middle].$1})\\,${half(from, middle)}\\,${half(middle, to)})';
+    return 'if(lt(t\\,${((steps[middle].$1 - 0.5) / rate).toStringAsFixed(5)})\\,${half(from, middle)}\\,${half(middle, to)})';
   }
   return half(0, steps.length);
 }
@@ -166,14 +166,16 @@ class StudioRender {
       lefts.add((floorWidth / 2 + (pose.x * c + pose.y * s) * width - w / 2).round());
       tops.add((floorHeight / 2 + (pose.y * c - pose.x * s) * width - h / 2).round());
     }
-    final angle = valueByFrame([for (final pose in poses) pose.turn], (turn) => turn.toStringAsFixed(5));
+    final angle = valueByFrame([for (final pose in poses) pose.turn], rate.value, (turn) => turn.toStringAsFixed(5));
+    // yuva444p é o formato que o overlay pede. Com outro, o FFmpeg põe sozinho um
+    // conversor no meio, que prende a imagem no tamanho do primeiro quadro.
     return [
       '$opened,${photo ? 'tpad=stop=-1:stop_mode=clone,setpts=N/($fps*TB),' : ''}setsar=1,'
-          "scale=w='${valueByFrame(widths)}':h='${valueByFrame(heights)}':flags=bicubic:eval=frame:"
-          '${photo ? '' : 'in_color_matrix=bt709:'}out_color_matrix=bt709,format=yuv444p,settb=AVTB,setpts=N/($fps*TB)[moved]',
+          "scale=w='${valueByFrame(widths, rate.value)}':h='${valueByFrame(heights, rate.value)}':flags=bicubic:eval=frame:"
+          '${photo ? '' : 'in_color_matrix=bt709:'}out_color_matrix=bt709,format=yuva444p,settb=AVTB,setpts=N/($fps*TB)[moved]',
       'color=black:s=${floorWidth}x$floorHeight:r=$fps,format=yuv444p,setparams=colorspace=bt709,'
           'settb=AVTB,setpts=N/($fps*TB)[floor]',
-      "[floor][moved]overlay=x='${valueByFrame(lefts)}':y='${valueByFrame(tops)}':eval=frame:format=yuv444:"
+      "[floor][moved]overlay=x='${valueByFrame(lefts, rate.value)}':y='${valueByFrame(tops, rate.value)}':eval=frame:format=yuv444:"
           'eof_action=repeat,format=yuv420p'
           "${turns ? ",rotate=a='$angle':ow=$width:oh=$height:c=black" : ''}",
     ];
@@ -239,6 +241,8 @@ class StudioRender {
     }
 
     var under = 'base';
+    // Pelo tempo, porque o FFmpeg muda de versão para versão se conta os quadros do 0 ou do 1.
+    String moment(double frame) => (frame / rate.value).toStringAsFixed(5);
     for (final (number, layer) in project.layers.indexed) {
       final from = max(frameAt(layer.start), part.from), to = min(frameAt(layer.end), part.to);
       if (to <= from) continue;
@@ -250,7 +254,7 @@ class StudioRender {
           'scale=$w:$h:flags=bicubic${media.kind == MediaKind.photo ? ':out_color_matrix=bt709' : ''},setsar=1,'
           'format=yuva420p[layer$number]');
       graph.add('[$under][layer$number]overlay=x=${rect.left.round()}:y=${rect.top.round()}:'
-          "eof_action=repeat:enable='between(n\\,$shift\\,${to - part.from - 1})'[over$number]");
+          "eof_action=repeat:enable='between(t\\,${moment(shift - 0.5)}\\,${moment(to - part.from - 0.5)})'[over$number]");
       under = 'over$number';
     }
     // A legenda conta o tempo do vídeo inteiro, não o deste pedaço.

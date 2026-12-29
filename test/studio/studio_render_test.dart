@@ -78,7 +78,7 @@ void main() {
     File('${folder.path}/pronto/v.mp4'), onProgress: (_) {}, fonts: () async => Directory('assets/fontes'));
 
   for (final rate in ['30', '30000/1001', '25']) {
-    test('cortes caem no quadro certo a $rate', () => TestWidgetsFlutterBinding.instance.runAsync(() async {
+    test('cortes caem no quadro certo a $rate', onMachine(() async {
       final v = await bring(rate: rate);
       expect((v.width, v.height, v.hasSound), (320, 568, true));
       // 0,5 s de vermelho, 1 s de azul e 0,5 s de vermelho, tirando o que há no meio.
@@ -94,7 +94,7 @@ void main() {
     }));
   }
 
-  test('vídeo, foto, narração mais longa, camada e som no lugar', () => TestWidgetsFlutterBinding.instance.runAsync(() async {
+  test('vídeo, foto, narração mais longa, camada e som no lugar', onMachine(() async {
     final v = await bring(), f = await photo();
     final n = await bring(size: '64x64');
     final project = StudioProject(media: {v.id: v, f.id: f, n.id: n}, clips: [
@@ -113,13 +113,15 @@ void main() {
     int loud(int from, int to) => sound.sublist(from * 48, to * 48).map((v) => v.abs()).reduce(max);
     expect(loud(100, 900), lessThan(300));
     expect(loud(1100, 1900), greaterThan(8000));
-    expect(loud(2100, 2900), lessThan(300));
+    expect(loud(2100, 2400), lessThan(300));
+    // A camada de vídeo entra com o som dela.
+    expect(loud(2600, 2900), greaterThan(8000));
     expect(loud(3100, 3900), greaterThan(8000));
     // Quem liga e desliga o som cai na mesma hora da imagem.
     expect(sound.indexWhere((v) => v.abs() > 4000) / 48, closeTo(1000, 25));
   }));
 
-  test('muitos cortes não somem com quadros', () => TestWidgetsFlutterBinding.instance.runAsync(() async {
+  test('muitos cortes não somem com quadros', onMachine(() async {
     final v = await bring();
     final project = StudioProject(media: {v.id: v}, clips: [MainClip(id: 'a', media: v.id,
       keep: [for (var i = 0; i < 55; i++) range(i * 100 + 7, i * 100 + 60)])]);
@@ -128,7 +130,7 @@ void main() {
     expect(HostMediaTools.colors((await render(project)).path).length, render_.totalFrames);
   }));
 
-  test('a legenda aparece na hora dela, mesmo no segundo vídeo', () => TestWidgetsFlutterBinding.instance.runAsync(() async {
+  test('a legenda aparece na hora dela, mesmo no segundo vídeo', onMachine(() async {
     for (final font in ['Poppins-Bold.ttf']) {
       final loader = FontLoader('Poppins')..addFont(rootBundle.load('assets/fontes/$font'));
       await loader.load();
@@ -142,7 +144,7 @@ void main() {
       speech: const [], pace: CutPace.normal, cues: [cue],
       timeline: EditTimeline(sourceDuration: ms(6000), keepRanges: [range(0, 6000)]))});
     final frames = HostMediaTools.colors((await render(project)).path, size: 0.3);
-    final lit = [for (final (i, color) in frames.indexed) if (color[1] > 60) i];
+    final lit = [for (final (i, color) in frames.indexed) if (color[1] > 12) i];
     expect(lit.first, closeTo(36, 3));
     expect(lit.last, closeTo(54, 4));
   }));
