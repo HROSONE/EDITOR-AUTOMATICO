@@ -41,7 +41,14 @@ jobs:
         id: app
         run: |
           flutter create . --platforms=android --project-name editor_automatico
+          # O create troca as versões dos plugins pelas mais novas do dia. Valem as do repositório.
+          git checkout pubspec.lock
           base=$(tool/base.sh "$FLUTTER_VERSION")
+          # Base diferente faz os celulares pedirem o instalador completo. Só muda de propósito.
+          if [ "$base" != "$(cat tool/base_publicada.txt)" ]; then
+            echo "::error::A base mudou para $base. Se for de propósito, atualize tool/base_publicada.txt."
+            exit 1
+          fi
           version=$(sed -n 's/^version: \([0-9.]*\).*/\1/p' pubspec.yaml)
           python3 tool/preparar_android.py "$base"
           echo "base=$base" >> "$GITHUB_OUTPUT"
@@ -93,6 +100,7 @@ jobs:
         run: |
           prepare() {
             flutter create . --platforms=android --project-name editor_automatico
+            cp /tmp/plugins.lock pubspec.lock
             python3 tool/preparar_android.py "$base"
             flutter pub get --enforce-lockfile
           }
@@ -103,21 +111,23 @@ jobs:
             cp build/app/outputs/flutter-apk/app-release.apk /tmp/teste/$1.apk
           }
           mkdir -p /tmp/teste
+          cp pubspec.lock /tmp/plugins.lock
           base=$(tool/base.sh "$FLUTTER_VERSION")
           echo "BASE=$base" >> "$GITHUB_ENV"
           prepare
           build 2
-          # A versão 1 é a que está nos celulares, se esta for uma atualização pequena dela.
-          tag=$(gh release view --json tagName --jq .tagName || true)
-          if [ -n "$tag" ]; then
-            git fetch --depth 1 origin tag "$tag"
-            git worktree add /tmp/publicada "$tag"
-            if [ "$(cd /tmp/publicada && tool/base.sh "$FLUTTER_VERSION")" = "$base" ]; then
+          # A versão 1 é a publicada mais nova que aceita esta como atualização pequena.
+          for tag in $(gh release list --limit 20 --json tagName --jq '.[].tagName'); do
+            published=$(gh release download "$tag" -p atualizacao.json -O - | python3 -c 'import json,sys; print(json.load(sys.stdin).get("base"))' || true)
+            if [ "$published" = "$base" ]; then
               echo "versão 1: $tag"
+              git fetch --depth 1 origin tag "$tag"
+              git worktree add /tmp/publicada "$tag"
               cd /tmp/publicada
               prepare
+              break
             fi
-          fi
+          done
           build 1
           cd "$GITHUB_WORKSPACE"
           python3 tool/pacote_atualizacao.py /tmp/teste/pacote 2 teste-2 "$base" Teste https://github.com x86_64=/tmp/teste/2.apk
@@ -160,6 +170,7 @@ jobs:
           python3 tool/pacote_atualizacao.py apk "$GITHUB_RUN_NUMBER" "$VERSION" "$BASE" "$(cat NOVIDADES.txt)" \
             "https://github.com/$GITHUB_REPOSITORY/releases/latest" arm64-v8a=apk/editor-automatico.apk
           cat apk/atualizacao.json
+          grep -qF "\"base\": \"$(cat tool/base_publicada.txt)\"" apk/atualizacao.json
           ls -l apk
       - name: Publish installer and update
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
