@@ -33,7 +33,6 @@ import 'studio_player.dart';
 import 'studio_project.dart';
 import 'studio_render.dart';
 import 'style_plan.dart';
-import 'tracker.dart' show TrackStop;
 
 /// 1:07
 String clockText(Duration at) => '${at.inMinutes}:${(at.inSeconds % 60).toString().padLeft(2, '0')}';
@@ -501,7 +500,8 @@ class StudioController extends ChangeNotifier {
     _tell();
   }
 
-  /// Segue quem está dentro do círculo, daqui até o fim do vídeo. Devolve o que contar.
+  /// Segue quem está dentro do círculo, daqui até o fim do vídeo. Até onde deu
+  /// certo o painel mostra; aqui só volta o que deu errado.
   Future<String?> follow() async {
     final mark = this.mark;
     final clip = mark == null ? null : _project.find(mark.clip);
@@ -532,21 +532,24 @@ class StudioController extends ChangeNotifier {
       // Já com a imagem perto dele, para dar para ver e ajustar a aproximação.
       final settled = now.placeOf(next.span.start) + ClipMotion.settling;
       player.seek(_project.startOf(now) + (settled < now.duration ? settled : now.placeOf(next.span.start)));
-      return 'Pronto, segui até o fim. Aperte o play para ver.';
+      return null;
     }
     // Para bem onde acabou, pronto para marcar de novo.
-    final at = _project.startOf(now) + now.placeOf(next.span.end);
-    player.seek(at);
-    final when = clockText(at);
-    return next.stop == TrackStop.scene
-        ? 'Segui até $when, onde a cena muda. Para continuar, marque de novo.'
-        : 'Segui até $when e ali perdi de vista. Para continuar, marque de novo.';
+    player.seek(_project.startOf(now) + now.placeOf(next.span.end));
+    return null;
   }
 
   /// O quanto a imagem fica perto de quem ela segue.
   void setFollowZoom(String id, double zoom, {bool dragging = false}) {
     final item = _project.find(id);
     if (item is! MainClip) return;
+    // Fora do trecho em que segue, mexer na aproximação não mostraria nada.
+    final motion = motionOfClip(id);
+    final first = motion?.follows.firstOrNull;
+    if (motion != null && first != null && motion.followAt(placeIn(item)) == null) {
+      final settled = first.from + ClipMotion.settling;
+      player.seek(_project.startOf(item) + (settled < first.to ? settled : first.from));
+    }
     final next = item.copyWith(follows: [for (final follow in item.follows) follow.withZoom(zoom)]);
     dragging ? drag(grab().replacing(id, [next])) : edit(_project.replacing(id, [next]));
   }

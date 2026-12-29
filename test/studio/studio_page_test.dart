@@ -245,8 +245,7 @@ void main() {
     final path = (c().project.clips.first).follows.single;
     expect(path.span.start, followed.sourceOf(ms(300)));
     expect(c().player.playing, isFalse);
-    ScaffoldMessenger.of(tester.element(find.byType(StudioStage))).clearSnackBars();
-    await settle(8);
+    expect(find.byType(SnackBar), findsNothing);
     await draw('c4-seguindo');
     await tester.drag(find.byType(Slider), const Offset(60, 0));
     await settle(2);

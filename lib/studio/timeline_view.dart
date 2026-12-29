@@ -585,6 +585,7 @@ class _TimelinePainter extends CustomPainter {
         canvas.drawRect(rect, Paint()..color = Palette.surface);
         _pictures(canvas, size, box, rect, rect.height);
         _joints(canvas, box, rect);
+        _follows(canvas, box, rect);
         if (!selected) _moves(canvas, size, box, rect);
       case _Row.layer:
         canvas.drawRect(rect, Paint()..color = Palette.layer);
@@ -663,19 +664,24 @@ class _TimelinePainter extends CustomPainter {
     painter.paint(canvas, badge.center - Offset(painter.width / 2, painter.height / 2));
   }
 
-  /// Um quadradinho no começo de cada movimento.
-  void _moves(Canvas canvas, Size size, _Box box, Rect rect) {
+  /// Uma linha azul por cima de onde a imagem segue alguém.
+  void _follows(Canvas canvas, _Box box, Rect rect) {
     final motion = c.motionOfClip(box.item!.id);
     if (motion == null) return;
-    // Uma linha azul por cima de onde a imagem segue alguém.
     for (final item in motion.follows) {
       final left = max(rect.left + 2, rect.left + item.from.inMicroseconds / 1e6 * view._scale);
       final right = min(rect.right - 2, rect.left + item.to.inMicroseconds / 1e6 * view._scale);
       if (right > left) {
-        canvas.drawLine(Offset(left, rect.bottom - 3), Offset(right, rect.bottom - 3),
+        canvas.drawLine(Offset(left + 4, rect.bottom - 7), Offset(right - 4, rect.bottom - 7),
           Paint()..color = Palette.blue..strokeWidth = 4..strokeCap = StrokeCap.round);
       }
     }
+  }
+
+  /// Um quadradinho no começo de cada movimento.
+  void _moves(Canvas canvas, Size size, _Box box, Rect rect) {
+    final motion = c.motionOfClip(box.item!.id);
+    if (motion == null) return;
     for (final item in motion.moves) {
       final left = rect.left + item.from.inMicroseconds / 1e6 * view._scale;
       final width = (item.to - item.from).inMicroseconds / 1e6 * view._scale;

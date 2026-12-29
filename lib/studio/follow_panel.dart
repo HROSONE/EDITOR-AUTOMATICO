@@ -50,7 +50,7 @@ class FollowPanel extends StatelessWidget {
         : last.follow.stop == TrackStop.scene ? 'Ali a cena muda.' : 'Ali perdi de vista.';
     return [
       if (last != null)
-        Text(ended == null ? 'Seguindo até o fim deste vídeo.' : 'Seguindo até ${clockText(start + last.to)}. $ended',
+        Text(ended == null ? 'Seguindo até o fim deste vídeo. Aperte o play para ver.' : 'Seguindo até ${clockText(start + last.to)}. $ended',
           style: const TextStyle(fontWeight: FontWeight.w600)),
       _slider('Aproximação', zoom, Follow.leastZoom, Follow.mostZoom, icons: (const Icon(Icons.zoom_out, color: Palette.muted), const Icon(Icons.zoom_in, color: Palette.muted)), read: speedText,
         onChanged: (value) => controller.setFollowZoom(item.id, (value * 20).round() / 20, dragging: true),
@@ -60,7 +60,9 @@ class FollowPanel extends StatelessWidget {
         ActionChip(label: const Text('Parar de seguir'), onPressed: () => controller.stopFollowing(item.id)),
       ]),
       const SizedBox(height: 6),
-      const Text('Para corrigir ou continuar, leve o vídeo até a hora certa e toque em cima dele de novo.', style: _help),
+      Text(ended != null && controller.motionHere?.clip.id == item.id && (controller.placeIn(item) - last!.to).inMilliseconds.abs() < 100
+        ? 'Para continuar daqui, toque em cima dele de novo.'
+        : 'Para corrigir, leve o vídeo até a hora certa e toque em cima dele de novo.', style: _help),
     ];
   }
 
