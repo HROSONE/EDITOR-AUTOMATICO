@@ -1,1 +1,1 @@
-Agora dá para guardar todos os seus projetos num arquivo fora do app e trazer de volta depois. Fica em Ajustes, na engrenagem da tela inicial.
+Agora dá para guardar todos os seus projetos num arquivo fora do app e trazer de volta depois. Fica em Ajustes, na engrenagem da tela inicial. E os botões que estavam em inglês agora estão em português.
