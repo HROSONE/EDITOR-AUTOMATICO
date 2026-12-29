@@ -74,6 +74,14 @@ def launch(): sh(f'am force-stop {app}'); sh(f'am start -W -n {app}/.MainActivit
 def install(which):
     r = subprocess.run(['adb', 'install', '-r', f'{d}/{which}.apk'], capture_output=True, text=True); print(which, r.stdout, r.stderr)
     assert 'Success' in r.stdout, f'{which} não instalou'
+def gallery(name):
+    for _ in range(6):
+        tap('Criar vídeo'); wait('Show roots', 60); end = time.time() + 15
+        while time.time() < end:
+            if find(name): return
+            time.sleep(2)
+        print('a lista do emulador abriu vazia, tentando de novo'); back(); time.sleep(8)
+    fail(f'a galeria não mostrou {name}')
 def ok(m): print('OK:', m, flush=True)
 adb('root'); time.sleep(3); adb('wait-for-device')
 sh('wm size 720x1560'); sh('wm density 280'); time.sleep(20)
@@ -156,7 +164,7 @@ def export():
 def novo():
     install('novo'); launch(); photo('inicio')
     # Três coisas da galeria, na ordem tocada.
-    tap('Criar vídeo'); wait('cena um.*', 60); photo('galeria'); hold('cena um.*'); tap('cena dois.*'); tap('foto tres.*'); photo('galeria-marcada')
+    gallery('cena um.*'); photo('galeria'); hold('cena um.*'); tap('cena dois.*'); tap('foto tres.*'); photo('galeria-marcada')
     tap('(?i)(select|selecionar|open)$'); wait('Salvar vídeo', 60)
     until(lambda: len(studio()['clips']) == 3, 240, 'três clipes'); p = studio()
     names = [media(p, c)['name'] for c in p['clips']]; print(names, [length(c['keep']) for c in p['clips']], [(m['width'], m['height']) for m in p['media']])
@@ -211,7 +219,7 @@ def novo():
 def fala():
     """Um vídeo com a própria fala: pausas, frase repetida e legenda dele mesmo."""
     install('novo'); launch()
-    tap('Criar vídeo'); wait('video_errado.*', 60); tap('video_errado.*'); wait('Salvar vídeo', 60); until(lambda: len(studio()['clips']) == 1, 120, 'o vídeo entrou')
+    gallery('video_errado.*'); tap('video_errado.*'); wait('Salvar vídeo', 60); until(lambda: len(studio()['clips']) == 1, 120, 'o vídeo entrou')
     tap('Legenda$'); wait('O texto sai do que é falado no vídeo', 10); tap('Leve', scroll=True); panel_done()
     raw = length(studio()['clips'][0]['keep'])
     tap('Corte automático'); wait('Pausas cortadas', 180, err); photo('cortado'); cut = length(studio()['clips'][0]['keep']); print(raw, '->', cut); assert cut < raw - 2000; ok('cortou as pausas do vídeo')
