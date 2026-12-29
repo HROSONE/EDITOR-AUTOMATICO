@@ -1,3 +1,4 @@
+import 'package:flutter_test/flutter_test.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -44,3 +45,19 @@ class HostMediaTools extends MediaTools {
     return Uint8List.fromList(result.stdout as List<int>).buffer.asInt16List();
   }
 }
+
+/// Um teste que usa os programas do computador. O `runAsync` sozinho engole a
+/// falha de um `test` comum; aqui ela volta para quem está testando.
+Future<void> Function() onMachine(Future<void> Function() body) => () async {
+  Object? error;
+  StackTrace? stack;
+  await TestWidgetsFlutterBinding.instance.runAsync(() async {
+    try {
+      await body();
+    } catch (caught, trace) {
+      error = caught;
+      stack = trace;
+    }
+  });
+  if (error case final failure?) Error.throwWithStackTrace(failure, stack!);
+};
