@@ -60,6 +60,8 @@ def pick(button, name):
         tap(button, 90); end = time.time() + 25
         while time.time() < end:
             if find(name): return tap(name)
+            if find('Show roots') and re.search('video', name) and time.time() > end - 17:
+                if touch('Show roots') and touch('Recent$') and find(name): return tap(name)
             if find('Show roots') and find('No items'):
                 print('recentes vazio, abrindo a lista de lugares')
                 for place in ('Audio$', 'Downloads$'):
