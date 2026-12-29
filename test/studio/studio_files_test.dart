@@ -1,0 +1,34 @@
+import 'dart:io';
+
+import 'package:editor_automatico/studio/studio_files.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'host_tools.dart';
+
+/// Um FFprobe que não conta que o vídeo é para girar, como o do celular às vezes faz.
+class _Forgetful extends HostMediaTools {
+  @override
+  Future<Map<dynamic, dynamic>?> probe(String path) async {
+    final info = await super.probe(path);
+    for (final stream in (info?['streams'] as List?) ?? const []) {
+      (stream as Map).remove('side_data_list');
+    }
+    return info;
+  }
+}
+
+void main() {
+  test('um vídeo gravado em pé entra em pé', skip: !HostMediaTools.available, () async {
+    final folder = Directory.systemTemp.createTempSync();
+    addTearDown(() => folder.deleteSync(recursive: true));
+    void run(List<String> arguments) {
+      final result = Process.runSync('ffmpeg', ['-v', 'error', ...arguments]);
+      if (result.exitCode != 0) throw StateError('${result.stderr}');
+    }
+    run(['-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=30:d=1', '-pix_fmt', 'yuv420p', '${folder.path}/deitado.mp4']);
+    run(['-display_rotation', '90', '-i', '${folder.path}/deitado.mp4', '-c', 'copy', '${folder.path}/em_pe.mp4']);
+    final media = await StudioFiles(Directory('${folder.path}/p'), _Forgetful()).bring('${folder.path}/em_pe.mp4', 'em_pe.mp4');
+    expect((media.width, media.height), (360, 640));
+    expect(Directory('${folder.path}/p/midia').listSync().length, 1);
+  });
+}
