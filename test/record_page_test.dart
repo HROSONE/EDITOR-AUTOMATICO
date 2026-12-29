@@ -93,7 +93,7 @@ void main() {
     final info = await HostMediaTools().probe(file.path);
     expect((info!['streams'] as List).single['codec_name'], 'aac');
     expect(double.parse('${info['format']['duration']}'), closeTo(length.inMilliseconds / 1000, 0.1));
-  }));
+  }), skip: !HostMediaTools.available);
 
   testWidgets('o app fechou no meio: a gravação volta, e dá para jogar fora', (tester) => tester.runAsync(() async {
     File(take.path).writeAsBytesSync(Uint8List(88200 * 65));
