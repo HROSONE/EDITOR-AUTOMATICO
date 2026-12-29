@@ -192,6 +192,8 @@ def novo():
     tap('camada.*'); until(lambda: len(studio()['layers']) == 1, 60, 'a camada entrou'); time.sleep(3); photo('camada'); ok('camada por cima'); loose(); time.sleep(1); photo('tudo')
     p = studio(); total = max([sum(length(c['keep']) for c in p['clips'])] + [x['startMs'] + length(x['keep']) for x in p['sounds']]); file = export(); got = seconds(file) * 1000
     print('plano', total, 'pronto', got); assert abs(got - total) < 120; ok('o vídeo pronto tem o tamanho certo')
+    edge = subprocess.run(['ffmpeg', '-v', 'error', '-ss', '1', '-i', file, '-frames:v', '1', '-vf', 'format=rgb24,crop=16:1:iw-16:500', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], capture_output=True).stdout
+    print('borda direita no arquivo', [tuple(edge[i:i+3]) for i in range(0, 48, 3)]); assert len(edge) == 48 and all(edge[i] > edge[i+1] + 40 for i in range(0, 48, 3)), 'fio verde no arquivo'
     size = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v', '-show_entries', 'stream=width,height', '-of', 'csv=p=0', file], capture_output=True, text=True).stdout.strip().split(',')
     assert int(size[0]) < int(size[1]), size
     a = length(p['clips'][0]['keep']) / 1000; b = a + length(p['clips'][1]['keep']) / 1000; W, H = 180, 320; layer = p['layers'][0]
