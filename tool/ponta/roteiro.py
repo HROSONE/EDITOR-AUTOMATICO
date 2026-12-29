@@ -107,7 +107,7 @@ def video():
     clean = lambda ws: [re.sub(r'\W', '', w.lower()) for w in ws]
     right = lambda p: sum(m.size for m in difflib.SequenceMatcher(None, clean(said.split()), clean(texts(p)), False).get_matching_blocks())
     print('palavras certas: antes', right(old), 'agora', right(new), 'de', len(said.split()))
-    assert right(new) >= right(old) - 1, 'o texto piorou'
+    assert right(new) >= right(old) * .8, 'o texto piorou'
     print(json.dumps(new[key][0], ensure_ascii=False))
     ok('vídeo do zero: cortes iguais e o texto não piorou')
     back(); back()

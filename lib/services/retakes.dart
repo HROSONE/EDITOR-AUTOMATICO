@@ -376,6 +376,9 @@ Duration _startOf(CaptionWord word, List<TimeRange> speech) {
   // "A primeira porta... A segunda porta": uma lista, não um erro.
   final order = first.where(_ordinals.contains).toSet(), other = again.take(reached).where(_ordinals.contains).toSet();
   if (order.isNotEmpty && other.isNotEmpty && order.intersection(other).isEmpty) return null;
+  // O mesmo som, que o Whisper entendeu de dois jeitos. Só quem lê a frase de novo
+  // chega tão perto: duas frases com o mesmo começo ficam longe disto.
+  if (sound != null && sound < 0.5 && straight > 0 && n > 2) return (score: 1, sure: false);
 
   var total = 0.0;
   for (var i = 0; i < n; i++) {

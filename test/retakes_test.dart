@@ -70,12 +70,12 @@ List<TimeRange> speechOf(String letters, {double speed = 1}) => [
 }
 
 /// O que sai de [text]. Em [hints], de que palavra a que palavra o som se repete.
-List<String> removed(String text, {int pause = 700, List<(int, int)> hints = const []}) {
+List<String> removed(String text, {int pause = 700, List<(int, int)> hints = const [], double cost = 0.75}) {
   final (words, speech) = say(text, pause: pause);
   return [
     for (final retake in findRetakes(words, speech, hints: [
       for (final (from, again) in hints)
-        Restart(first: TimeRange(words[from].start, words[again - 1].end), start: words[again].start, cost: 0.75),
+        Restart(first: TimeRange(words[from].start, words[again - 1].end), start: words[again].start, cost: cost),
     ])) retake.text,
   ];
 }
@@ -124,6 +124,12 @@ void main() {
       const text = 'Foram mais ou menos nove... | Foram nove meses no mar sem ver ninguém.';
       expect(removed(text, pause: 2000), isEmpty);
       expect(removed(text, pause: 2000, hints: [(0, 5)]), ['Foram mais ou menos nove...']);
+    });
+
+    test('o mesmo som sai mesmo quando o texto veio torto', () {
+      const text = 'Ele vai por uma confusão. | Ele está muito reforçado e abriu a porta.';
+      expect(removed(text, hints: [(0, 5)]), isEmpty);
+      expect(removed(text, hints: [(0, 5)], cost: 0.3), ['Ele vai por uma confusão.']);
     });
 
     test('uma palavra só: sai quando foi um tropeço', () {
