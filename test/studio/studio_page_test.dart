@@ -215,6 +215,29 @@ void main() {
     await settle(2);
     expect(c().project.clips.length, 3);
 
+    // A velocidade: um toque deixa o vídeo mais curto, e a barra é uma edição só.
+    c().select(c().project.clips.first.id);
+    await settle(2);
+    await tester.tap(find.text('Velocidade'));
+    await settle(3);
+    await tester.tap(find.text('2x'));
+    await settle(3);
+    expect(c().project.clips.first.speed, 2);
+    expect(c().project.duration, ms(8000));
+    expect(find.textContaining('Este vídeo fica com 2,0 s.'), findsOneWidget);
+    await draw('c2-velocidade');
+    await tester.drag(find.byType(Slider), const Offset(-60, 0));
+    await settle(3);
+    expect(c().project.clips.first.speed, lessThan(2));
+    await tester.tap(find.byTooltip('Desfazer'));
+    await settle(2);
+    expect(c().project.clips.first.speed, 2);
+    await tester.tap(find.byTooltip('Desfazer'));
+    await settle(2);
+    expect(c().project.clips.first.speed, 1);
+    await tester.tap(find.text('Pronto'));
+    await settle(2);
+
     // Segurar e levar o segundo para antes do primeiro.
     c().select(null);
     c().player.seek(ms(4100));

@@ -2,7 +2,6 @@ import 'dart:math';
 import 'dart:ui';
 
 import '../services/edit_timeline.dart';
-import 'keep_ranges.dart';
 import 'studio_project.dart';
 
 /// Como a imagem está na tela: aumentada, virada e puxada para um lado. A prévia
@@ -168,20 +167,17 @@ enum JoinKind {
 class ClipMotion {
   ClipMotion(this.clip, {this.before, this.after, required this.tall}) : duration = clip.duration {
     for (final move in clip.moves) {
-      final from = keptAt(clip.keep, move.span.start), to = keptAt(clip.keep, move.span.end);
+      final from = clip.placeOf(move.span.start), to = clip.placeOf(move.span.end);
       if (to - from >= const Duration(milliseconds: 40)) moves.add((move: move, from: from, to: to));
     }
     moves.sort((a, b) => a.from.compareTo(b.from));
     for (final (index, point) in clip.points.indexed) {
       if (clip.keep.any((range) => point.at >= range.start && point.at <= range.end)) {
-        points.add((index: index, at: keptAt(clip.keep, point.at), pose: point.pose));
+        points.add((index: index, at: clip.placeOf(point.at), pose: point.pose));
       }
     }
     points.sort((a, b) => a.at.compareTo(b.at));
-    var at = Duration.zero;
-    for (final range in clip.keep.take(clip.keep.length - 1)) {
-      _seams.add(at += range.duration);
-    }
+    _seams.addAll(clip.seams);
     const most = Duration(milliseconds: 280);
     final share = duration * 0.4;
     joinLength = share < most ? share : most;

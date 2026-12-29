@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:flutter/material.dart';
 
 import '../services/caption_look.dart';
@@ -214,6 +216,46 @@ class SliderPanel extends StatelessWidget {
     if (help != null) Text(help!, style: const TextStyle(fontSize: 12.5, color: Palette.muted)),
     if (extra != null) ...[const SizedBox(height: 12), extra!],
   ]);
+}
+
+/// A velocidade de um vídeo: um toque nas mais usadas, ou o dedo na barra.
+class SpeedPanel extends StatelessWidget {
+  const SpeedPanel({super.key, required this.controller, required this.item, required this.onClose});
+  final StudioController controller;
+  final StudioItem item;
+  final VoidCallback onClose;
+
+  static const _common = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
+
+  @override
+  Widget build(BuildContext context) => StudioPanel(title: 'Velocidade', onClose: onClose, children: [
+    Wrap(spacing: 8, children: [
+      for (final speed in _common)
+        ChoiceChip(label: Text(speedText(speed)), selected: (item.speed - speed).abs() < 0.005,
+          onSelected: (_) => controller.setSpeed(item.id, speed)),
+    ]),
+    Row(children: [
+      const Tooltip(message: 'Mais devagar', child: Icon(Icons.slow_motion_video, color: Palette.muted)),
+      // Na barra, o dobro e a metade ficam à mesma distância do normal.
+      Expanded(child: Slider(value: log(item.speed) / ln2, min: log(slowest) / ln2, max: log(fastest) / ln2,
+        semanticFormatterCallback: (value) => speedText(_rounded(value)),
+        onChanged: (value) => controller.setSpeed(item.id, _rounded(value), dragging: true),
+        onChangeEnd: (_) => controller.drop())),
+      const Tooltip(message: 'Mais rápido', child: Icon(Icons.fast_forward, color: Palette.muted)),
+      SizedBox(width: 56, child: Text(speedText(item.speed), textAlign: TextAlign.end,
+        style: const TextStyle(fontWeight: FontWeight.w700))),
+    ]),
+    Text('Este vídeo fica com ${_length(item.duration)}. A voz continua no tom normal, e a legenda acompanha.',
+      style: const TextStyle(fontSize: 12.5, color: Palette.muted)),
+  ]);
+
+  static double _rounded(double value) => (pow(2, value) * 20).round() / 20;
+
+  static String _length(Duration value) {
+    final seconds = value.inMilliseconds / 1000;
+    if (seconds >= 59.95) return '${value.inMinutes} min ${value.inSeconds % 60} s';
+    return '${seconds.toStringAsFixed(1).replaceFirst('.', ',')} s';
+  }
 }
 
 class FormatPanel extends StatelessWidget {

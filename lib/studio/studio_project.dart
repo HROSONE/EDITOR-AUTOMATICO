@@ -59,9 +59,20 @@ class StudioMedia {
   };
 }
 
+/// Os limites da velocidade de um vídeo.
+const slowest = 0.25, fastest = 4.0;
+
+/// Como a velocidade aparece escrita: 1,5x.
+String speedText(double speed) {
+  final text = speed.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '');
+  return '${text.replaceFirst('.', ',')}x';
+}
+
+double _speed(Object? json) => json is num ? json.toDouble().clamp(slowest, fastest).toDouble() : 1;
+
 /// Algo que ocupa um pedaço da linha do tempo.
 abstract class StudioItem {
-  const StudioItem({required this.id, required this.media, required this.keep, required this.volume});
+  const StudioItem({required this.id, required this.media, required this.keep, required this.volume, this.speed = 1});
   final String id;
   final String media;
 
@@ -71,25 +82,57 @@ abstract class StudioItem {
   /// 1 é o som como ele veio.
   final double volume;
 
-  Duration get duration => keptDuration(keep);
+  /// 2 passa duas vezes mais rápido, e 0,5 passa na metade da velocidade.
+  final double speed;
+
+  /// Os mesmos trechos de [keep], como se o arquivo já estivesse nesta velocidade.
+  List<TimeRange> get shown => speed == 1 ? keep : atSpeed(keep, speed);
+
+  Duration get duration => keptDuration(shown);
+
+  /// A hora do arquivo que aparece depois de [at] do começo deste item.
+  Duration sourceOf(Duration at) => speed == 1 ? sourceAt(keep, at) : sourceAt(shown, at) * speed;
+
+  /// O mesmo que [sourceOf], sem pular para depois do corte.
+  Duration sourceUntil(Duration at) => speed == 1 ? sourceBefore(keep, at) : sourceBefore(shown, at) * speed;
+
+  /// Quanto falta do começo deste item até a hora [source] do arquivo.
+  Duration placeOf(Duration source) => speed == 1 ? keptAt(keep, source) : keptAt(shown, source * (1 / speed));
+
+  /// Onde ficam as emendas dos cortes, contando do começo deste item.
+  List<Duration> get seams {
+    var at = Duration.zero;
+    final ranges = shown;
+    return [for (final range in ranges.take(ranges.length - 1)) at += range.duration];
+  }
+
+  /// Tira [amount] da linha do tempo no começo ou no fim. Negativo traz de volta.
+  List<TimeRange> cutStart(Duration amount) => trimStart(keep, amount * speed, shortestPiece * speed);
+  List<TimeRange> cutEnd(Duration amount, Duration limit) => trimEnd(keep, amount * speed, limit, shortestPiece * speed);
+  (List<TimeRange>, List<TimeRange>)? splitAt(Duration at) => splitKeep(keep, at * speed, shortestPiece * speed);
 
   StudioItem withKeep(List<TimeRange> keep);
   StudioItem withVolume(double volume);
+
+  /// Só vídeos mudam de velocidade; o resto fica igual.
+  StudioItem withSpeed(double speed) => this;
   StudioItem withId(String id);
 
   Map<String, Object?> toJson() => {
     'id': id, 'media': media, 'keep': [for (final range in keep) range.toJson()], 'volume': volume,
+    if (speed != 1) 'speed': speed,
   };
 }
 
 /// Um vídeo ou uma foto da faixa principal. Eles ficam em fila, um depois do outro.
 class MainClip extends StudioItem {
-  const MainClip({required super.id, required super.media, required super.keep, super.volume = 1, this.fill = false,
+  const MainClip({required super.id, required super.media, required super.keep, super.volume = 1, super.speed,
+    this.fill = false,
     this.moves = const [], this.points = const [], this.join});
 
   factory MainClip.fromJson(Map<String, dynamic> json) => MainClip(
     id: json['id'] as String, media: json['media'] as String, keep: _ranges(json['keep']),
-    volume: (json['volume'] as num).toDouble(), fill: json['fill'] == true,
+    volume: (json['volume'] as num).toDouble(), speed: _speed(json['speed']), fill: json['fill'] == true,
     moves: [for (final item in json['moves'] as List? ?? const []) ClipMove.fromJson(Map<String, dynamic>.from(item as Map))],
     points: [for (final item in json['points'] as List? ?? const []) Keyframe.fromJson(Map<String, dynamic>.from(item as Map))],
     join: JoinKind.fromName(json['join']));
@@ -106,14 +149,17 @@ class MainClip extends StudioItem {
   /// A transição para o vídeo seguinte.
   final JoinKind? join;
 
-  MainClip copyWith({String? id, List<TimeRange>? keep, double? volume, bool? fill, List<ClipMove>? moves,
-    List<Keyframe>? points}) => MainClip(
-      id: id ?? this.id, media: media, keep: keep ?? this.keep, volume: volume ?? this.volume, fill: fill ?? this.fill,
+  MainClip copyWith({String? id, List<TimeRange>? keep, double? volume, double? speed, bool? fill,
+    List<ClipMove>? moves, List<Keyframe>? points}) => MainClip(
+      id: id ?? this.id, media: media, keep: keep ?? this.keep, volume: volume ?? this.volume,
+      speed: speed ?? this.speed, fill: fill ?? this.fill,
       moves: moves ?? this.moves, points: points ?? this.points, join: join);
-  MainClip withJoin(JoinKind? join) => MainClip(id: id, media: media, keep: keep, volume: volume, fill: fill,
-    moves: moves, points: points, join: join);
+  MainClip withJoin(JoinKind? join) => MainClip(id: id, media: media, keep: keep, volume: volume, speed: speed,
+    fill: fill, moves: moves, points: points, join: join);
   @override
   MainClip withKeep(List<TimeRange> keep) => copyWith(keep: keep);
+  @override
+  MainClip withSpeed(double speed) => copyWith(speed: speed);
   @override
   MainClip withVolume(double volume) => copyWith(volume: volume);
   @override
@@ -130,7 +176,7 @@ class MainClip extends StudioItem {
 /// Algo que começa numa hora escolhida: um som ou uma camada.
 abstract class FloatingItem extends StudioItem {
   const FloatingItem({required super.id, required super.media, required super.keep, required super.volume,
-    required this.start});
+    super.speed, required this.start});
   final Duration start;
   Duration get end => start + duration;
   FloatingItem withStart(Duration start);
@@ -175,11 +221,11 @@ class SoundItem extends FloatingItem {
 /// Um vídeo ou uma imagem por cima da faixa principal.
 class LayerItem extends FloatingItem {
   const LayerItem({required super.id, required super.media, required super.keep, required super.start,
-    super.volume = 1, this.x = 0.5, this.y = 0.5, this.size = 0.5});
+    super.volume = 1, super.speed, this.x = 0.5, this.y = 0.5, this.size = 0.5});
 
   factory LayerItem.fromJson(Map<String, dynamic> json) => LayerItem(
     id: json['id'] as String, media: json['media'] as String, keep: _ranges(json['keep']),
-    volume: (json['volume'] as num).toDouble(), start: _ms(json['startMs']),
+    volume: (json['volume'] as num).toDouble(), speed: _speed(json['speed']), start: _ms(json['startMs']),
     x: (json['x'] as num).toDouble(), y: (json['y'] as num).toDouble(), size: (json['size'] as num).toDouble());
 
   /// O meio dela, de 0 a 1 na largura e na altura da tela.
@@ -189,12 +235,14 @@ class LayerItem extends FloatingItem {
   /// A largura dela, em relação à da tela.
   final double size;
 
-  LayerItem copyWith({String? id, List<TimeRange>? keep, double? volume, Duration? start,
+  LayerItem copyWith({String? id, List<TimeRange>? keep, double? volume, double? speed, Duration? start,
     double? x, double? y, double? size}) => LayerItem(
-      id: id ?? this.id, media: media, keep: keep ?? this.keep, volume: volume ?? this.volume,
+      id: id ?? this.id, media: media, keep: keep ?? this.keep, volume: volume ?? this.volume, speed: speed ?? this.speed,
       start: start ?? this.start, x: x ?? this.x, y: y ?? this.y, size: size ?? this.size);
   @override
   LayerItem withKeep(List<TimeRange> keep) => copyWith(keep: keep);
+  @override
+  LayerItem withSpeed(double speed) => copyWith(speed: speed);
   @override
   LayerItem withVolume(double volume) => copyWith(volume: volume);
   @override
@@ -349,7 +397,7 @@ class StudioProject {
     if (under == null) return item;
     final now = placedClips.where((placed) => placed.clip.id == under.clip.id).firstOrNull;
     if (now == null) return item;
-    return item.withStart(now.start + keptAt(now.clip.keep, sourceAt(under.clip.keep, item.start - under.start)));
+    return item.withStart(now.start + now.clip.placeOf(under.clip.sourceOf(item.start - under.start)));
   }
 
   /// O tamanho do vídeo pronto. O lado menor fica entre 720 e 1080.
@@ -387,7 +435,7 @@ class StudioProject {
       if (heard == null || heard.draft) continue;
       final start = startOf(item);
       final timeline = EditTimeline(sourceDuration: mediaOf(item).duration, keepRanges: item.keep);
-      Duration map(Duration source) => start + timeline.mapToOutput(source);
+      Duration map(Duration source) => start + timeline.mapToOutput(source) * (1 / item.speed);
       for (final (index, cue) in heard.cues.indexed) {
         final words = cue.words.isNotEmpty ? cue.words
             : spreadWords(splitWords(cue.text), cue.start, cue.end, heard.speech);

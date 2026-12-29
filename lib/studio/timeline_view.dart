@@ -286,16 +286,16 @@ class _TimelineViewState extends State<TimelineView> with TickerProviderStateMix
         final length = item.duration - amount;
         keep = [TimeRange(Duration.zero, length < shortestPiece ? shortestPiece : length > limit ? limit : length)];
       } else {
-        keep = trimStart(item.keep, amount);
+        keep = item.cutStart(amount);
       }
-      final taken = item.duration - keptDuration(keep);
       final next = item.withKeep(keep);
+      final taken = item.duration - next.duration;
       _shift = item is FloatingItem ? 0 : taken.inMicroseconds / 1e6;
       _c.drag(before.replacing(item.id, [if (next is FloatingItem) next.withStart(start + taken) else next]));
       _look(_c.project.startOf(_c.project.find(item.id)!));
     } else {
       if (item is FloatingItem) amount = _snapTo(start + item.duration + amount, item.id) - start - item.duration;
-      final next = item.withKeep(trimEnd(item.keep, -amount, limit));
+      final next = item.withKeep(item.cutEnd(-amount, limit));
       _c.drag(before.replacing(item.id, [next]));
       _look(start + next.duration - const Duration(milliseconds: 40));
     }
@@ -625,6 +625,7 @@ class _TimelinePainter extends CustomPainter {
       icon.paint(canvas, rect.bottomLeft + const Offset(5, -18));
       icon.dispose();
     }
+    if (item != null && item.speed != 1 && rect.width > 44) _speed(canvas, size, rect, item.speed);
     canvas.restore();
     if (box.row == _Row.main && view._carried == null) _points(canvas, box, rect, selected);
     if (!selected) return;
@@ -651,6 +652,16 @@ class _TimelinePainter extends CustomPainter {
     textDirection: TextDirection.ltr, text: TextSpan(text: String.fromCharCode(icon.codePoint),
       style: TextStyle(fontFamily: icon.fontFamily, fontSize: size, height: 1, color: color)))..layout();
   static final _icons = <(IconData, double, Color), TextPainter>{};
+
+  /// A velocidade, no canto que ainda está na tela.
+  void _speed(Canvas canvas, Size size, Rect rect, double speed) {
+    final painter = _text(speedText(speed), Colors.white, 11);
+    final width = painter.width + 12;
+    final right = max(min(rect.right, size.width) - 3, rect.left + width + 3);
+    final badge = Rect.fromLTWH(right - width, rect.top + 3, width, 19);
+    canvas.drawRRect(RRect.fromRectAndRadius(badge, const Radius.circular(6)), Paint()..color = const Color(0xE62A4180));
+    painter.paint(canvas, badge.center - Offset(painter.width / 2, painter.height / 2));
+  }
 
   /// Um quadradinho no começo de cada movimento.
   void _moves(Canvas canvas, Size size, _Box box, Rect rect) {
@@ -713,13 +724,11 @@ class _TimelinePainter extends CustomPainter {
 
   /// Um risquinho em cada emenda de corte.
   void _joints(Canvas canvas, _Box box, Rect rect) {
-    final keep = box.item!.keep;
-    if (keep.length < 2) return;
+    final seams = box.item!.seams;
+    if (seams.isEmpty) return;
     final paint = Paint()..color = Palette.track..strokeWidth = 1.5;
-    var at = 0.0;
-    for (final range in keep.take(keep.length - 1)) {
-      at += range.duration.inMicroseconds / 1e6;
-      final x = rect.left + at * view._scale;
+    for (final seam in seams) {
+      final x = rect.left + seam.inMicroseconds / 1e6 * view._scale;
       canvas.drawLine(Offset(x, rect.top), Offset(x, rect.bottom), paint);
     }
   }
@@ -731,8 +740,9 @@ class _TimelinePainter extends CustomPainter {
     if (images == null) return;
     final width = (height * media.aspect).clamp(30.0, 72.0);
     final step = StudioFiles.thumbStep(media);
+    final shown = item.shown;
     for (var i = max(0, (-rect.left / width).floor()); rect.left + i * width < min(rect.right, size.width); i++) {
-      final at = sourceAt(item.keep, Duration(microseconds: (i * width / view._scale * 1e6).round()));
+      final at = sourceAt(shown, Duration(microseconds: (i * width / view._scale * 1e6).round())) * item.speed;
       final index = media.kind == MediaKind.photo ? 0 : (at.inMilliseconds / step.inMilliseconds).round();
       _cover(canvas, images[index.clamp(0, images.length - 1)], Rect.fromLTWH(rect.left + i * width, rect.top, width + 0.5, height));
     }
@@ -750,11 +760,12 @@ class _TimelinePainter extends CustomPainter {
     if (wave == null || wave.isEmpty) return;
     const gap = 3.4;
     final paint = Paint()..color = color..strokeWidth = 2..strokeCap = StrokeCap.round;
-    final keep = box.item!.keep;
+    final shown = box.item!.shown;
+    final speed = box.item!.speed;
     final volume = box.item!.volume.clamp(0.15, 1.3);
     final points = <Offset>[];
     for (var i = max(0, (-rect.left / gap).floor()); rect.left + i * gap < min(rect.right, size.width); i++) {
-      Duration at(num bar) => sourceAt(keep, Duration(microseconds: (bar * gap / view._scale * 1e6).round()));
+      Duration at(num bar) => sourceAt(shown, Duration(microseconds: (bar * gap / view._scale * 1e6).round())) * speed;
       final from = (at(i).inMilliseconds * wavesPerSecond / 1000).floor();
       final to = max(from + 1, min((at(i + 1).inMilliseconds * wavesPerSecond / 1000).ceil(), from + 200));
       var peak = 0;

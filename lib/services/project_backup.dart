@@ -29,7 +29,7 @@ class ProjectBackup {
   static const _docs = 'documentos/', _work = 'trabalho/';
 
   /// O app refaz sozinho.
-  static const _remade = {'miniaturas', 'ondas'};
+  static const _remade = {'miniaturas', 'ondas', 'ritmo'};
 
   String get _workRoot => '${support.path}/automatic_editor/';
 

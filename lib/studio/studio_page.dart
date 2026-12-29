@@ -75,7 +75,7 @@ class PhonePicker extends StudioPicker {
 const picturesHint = 'Não achou na galeria?';
 const filesButton = 'Abrir arquivos';
 
-enum _Panel { none, cut, caption, effects, volume, place, format, moves, joins }
+enum _Panel { none, cut, caption, effects, volume, speed, place, format, moves, joins }
 
 /// O editor: a prévia em cima, a linha do tempo no meio e os botões embaixo.
 class StudioPage extends StatefulWidget {
@@ -411,6 +411,8 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
         return item == null ? null : SliderPanel(controller: _c, title: 'Volume', value: item.volume, most: 2,
           icons: (Icons.volume_mute, Icons.volume_up), apply: item.withVolume, onClose: _close,
           help: 'Em 100% o som fica como veio. Em 0% fica mudo.');
+      case _Panel.speed:
+        return item == null ? null : SpeedPanel(controller: _c, item: item, onClose: _close);
       case _Panel.place:
         return item is! LayerItem ? null : SliderPanel(controller: _c, title: 'Tamanho e lugar', value: item.size,
           least: 0.08, most: 2, icons: (Icons.photo_size_select_small, Icons.photo_size_select_large),
@@ -468,6 +470,8 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
         _Tool(Icons.content_cut, 'Corte automático', () => _cut(item.id), strong: true),
       if (item is LayerItem)
         _Tool(Icons.open_in_full, 'Tamanho e lugar', () => _open(_Panel.place, target: item.id)),
+      if (item is! SoundItem && media.kind == MediaKind.video)
+        _Tool(Icons.speed, 'Velocidade', () => _open(_Panel.speed, target: item.id), color: Palette.blue),
       _Tool(Icons.vertical_split_outlined, 'Dividir', () => _split(item)),
       if (media.hasSound) volume,
       if (item is MainClip && (media.aspect / _c.project.canvas.aspectRatio - 1).abs() > 0.02)

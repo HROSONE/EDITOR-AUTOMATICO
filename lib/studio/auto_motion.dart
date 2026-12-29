@@ -1,17 +1,6 @@
 import '../services/edit_timeline.dart';
-import 'keep_ranges.dart';
 import 'motion.dart';
 import 'studio_project.dart';
-
-/// A hora do arquivo em que um trecho termina, sem pular para depois do corte.
-Duration sourceBefore(List<TimeRange> keep, Duration at) {
-  var left = at;
-  for (final range in keep) {
-    if (left <= range.duration) return range.start + (left.isNegative ? Duration.zero : left);
-    left -= range.duration;
-  }
-  return keep.last.end;
-}
 
 const _shortest = Duration(milliseconds: 1200);
 const _wanted = Duration(milliseconds: 2400);
@@ -37,14 +26,11 @@ List<Duration> beatsOf(StudioProject project) {
   final written = beats.isNotEmpty;
   for (final item in project.speakers) {
     final start = project.startOf(item);
-    var at = start;
-    for (final range in item.keep.take(item.keep.length - 1)) {
-      beats.add(at += range.duration);
-    }
+    beats.addAll([for (final seam in item.seams) start + seam]);
     if (written) continue;
     for (final speech in project.heard[item.media]?.speech ?? const <TimeRange>[]) {
       if (item.keep.any((range) => speech.start >= range.start && speech.start < range.end)) {
-        beats.add(start + keptAt(item.keep, speech.start));
+        beats.add(start + item.placeOf(speech.start));
       }
     }
   }
@@ -93,7 +79,7 @@ StudioProject withAutoMoves(StudioProject project) {
             if (beat > placed.start && beat < placed.start + placed.clip.duration) beat - placed.start,
         ]))
           ClipMove(kind: _order[turn++ % _order.length], span: TimeRange(
-            sourceAt(placed.clip.keep, piece.start), sourceBefore(placed.clip.keep, piece.end))),
+            placed.clip.sourceOf(piece.start), placed.clip.sourceUntil(piece.end))),
       ]),
   ]);
 }

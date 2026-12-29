@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -331,14 +332,14 @@ class StudioController extends ChangeNotifier {
     final item = _project.find(id);
     if (item == null) return false;
     final start = _project.startOf(item);
-    final halves = splitKeep(item.keep, position - start);
+    final halves = item.splitAt(position - start);
     if (halves == null) return false;
     final second = item.withKeep(halves.$2).withId(_newId());
     final first = item.withKeep(halves.$1);
     edit(_project.replacing(id, [
       // A transição continua na ponta, que ficou com a segunda metade.
       first is MainClip ? first.withJoin(null) : first,
-      if (second is FloatingItem) second.withStart(start + keptDuration(halves.$1)) else second]));
+      if (second is FloatingItem) second.withStart(start + first.duration) else second]));
     select(second.id);
     return true;
   }
@@ -352,6 +353,24 @@ class StudioController extends ChangeNotifier {
   }
 
   void change(StudioItem item) => edit(_project.replacing(item.id, [item]));
+
+  /// Muda a velocidade de um vídeo. A prévia continua na mesma cena.
+  void setSpeed(String id, double speed, {bool dragging = false}) {
+    final item = _project.find(id);
+    if (item == null) return;
+    final from = _project.startOf(item);
+    final here = position >= from && position <= from + item.duration ? item.sourceOf(position - from) : null;
+    // Curto demais, o vídeo sumiria.
+    final most = max(1.0, keptDuration(item.keep).inMicroseconds / shortestPiece.inMicroseconds);
+    final next = item.withSpeed(min(speed.clamp(slowest, fastest), most));
+    if (next.speed == item.speed) return;
+    if (dragging) {
+      drag(grab().replacing(id, [next]));
+    } else {
+      edit(_project.replacing(id, [next]));
+    }
+    if (here != null) player.seek(_project.startOf(next) + next.placeOf(here));
+  }
 
   // ---- Movimento da imagem
 
@@ -405,7 +424,7 @@ class StudioController extends ChangeNotifier {
       return false;
     }
     final at = placeIn(item);
-    change(item.copyWith(points: [...item.points, Keyframe(sourceAt(item.keep, at), motion.markedAt(at))]));
+    change(item.copyWith(points: [...item.points, Keyframe(item.sourceOf(at), motion.markedAt(at))]));
     return true;
   }
 
@@ -421,7 +440,7 @@ class StudioController extends ChangeNotifier {
     if (near != null) {
       points[near.index] = Keyframe(points[near.index].at, pose);
     } else {
-      points.add(Keyframe(sourceAt(item.keep, at), pose));
+      points.add(Keyframe(item.sourceOf(at), pose));
     }
     drag(before.replacing(item.id, [item.copyWith(points: points)]));
   }
@@ -449,7 +468,7 @@ class StudioController extends ChangeNotifier {
     if (kind == null) return;
     final span = freeSpan(motion, placeIn(clip));
     change(clip.copyWith(moves: [...clip.moves,
-      ClipMove(kind: kind, span: TimeRange(sourceAt(clip.keep, span.start), sourceBefore(clip.keep, span.end)))]));
+      ClipMove(kind: kind, span: TimeRange(clip.sourceOf(span.start), clip.sourceUntil(span.end)))]));
   }
 
   bool get hasMoves => _project.clips.any((clip) => clip.moves.isNotEmpty);
@@ -556,7 +575,7 @@ class StudioController extends ChangeNotifier {
     final start = _project.startOf(item);
     final result = <TimeRange>[];
     void add(Duration from, Duration to) {
-      final begin = start + keptAt(item.keep, from), end = start + keptAt(item.keep, to);
+      final begin = start + item.placeOf(from), end = start + item.placeOf(to);
       if (end - begin >= const Duration(milliseconds: 40)) result.add(TimeRange(begin, end));
     }
     var at = item.keep.first.start;

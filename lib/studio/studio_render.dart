@@ -106,7 +106,7 @@ class StudioRender {
       final from = frameAt(placed.start);
       final to = frameAt(placed.start + placed.clip.duration);
       if (to <= from) continue;
-      final all = runs(placed.clip.keep, placed.start, from, to);
+      final all = runs(placed.clip.shown, placed.start, from, to);
       final ends = <int>[];
       var at = from;
       for (var i = 0; i < all.length; i += _mostRuns) {
@@ -209,15 +209,18 @@ class StudioRender {
         inputs.addAll(['-framerate', fps, '-i', files.pathOf(media)]);
         return '[$index:v:0]setpts=(N+$shift)/($fps*TB)';
       }
-      final picked = runs(item.keep, start, from, to);
+      final picked = runs(item.shown, start, from, to);
       // Procura um quadro antes, para o primeiro nunca ficar de fora por um triz.
-      final base = picked.isEmpty ? 0 : max(0, picked.first.from - 1);
-      if (base > 0) inputs.addAll(['-ss', ((base - 0.25) / rate.value).toStringAsFixed(6)]);
+      // Em câmera lenta, um quadro do arquivo ocupa vários do vídeo pronto.
+      final speed = item.speed;
+      final lead = speed == 1 ? 1 : 1 + (rate.value / (pickFrameRate(media.rate).value * speed)).ceil();
+      final base = picked.isEmpty ? 0 : max(0, picked.first.from - lead);
+      if (base > 0) inputs.addAll(['-ss', ((base - 0.25) / rate.value * speed).toStringAsFixed(6)]);
       inputs.addAll(['-i', files.pathOf(media)]);
       final chosen = [
         for (final run in picked) 'between(n\\,${run.from - base}\\,${run.from - base + run.count - 1})',
       ].join('+');
-      return "[$index:v:0]fps=$fps:start_time=0,select='${chosen.isEmpty ? 1 : chosen}',"
+      return "[$index:v:0]${speed == 1 ? '' : 'setpts=PTS/$speed,'}fps=$fps:start_time=0,select='${chosen.isEmpty ? 1 : chosen}',"
           'setpts=(N+$shift)/($fps*TB)';
     }
 

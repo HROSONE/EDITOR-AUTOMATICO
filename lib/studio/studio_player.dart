@@ -6,7 +6,6 @@ import 'package:flutter/scheduler.dart';
 import 'package:video_player/video_player.dart';
 
 import '../services/edit_timeline.dart';
-import 'keep_ranges.dart';
 import 'sound_mix.dart';
 import 'studio_files.dart';
 import 'studio_project.dart';
@@ -26,6 +25,7 @@ class PictureFeed {
   String? _wantedPath;
   Duration _target = Duration.zero;
   Duration? _placed;
+  double _speed = 1;
   bool _playing = false;
   bool _working = false;
   bool _dirty = false;
@@ -36,12 +36,13 @@ class PictureFeed {
   bool opens(String path) => _wantedPath == path;
   bool get ready => controller?.value.isInitialized == true && _path == _wantedPath;
 
-  void aim(String path, Duration target, {required bool playing, required Object key}) {
+  void aim(String path, Duration target, {required bool playing, required Object key, double speed = 1}) {
     this.key = key;
-    final still = path == _wantedPath && playing == _playing &&
+    final still = path == _wantedPath && playing == _playing && speed == _speed &&
         (playing ? _sinceCheck.elapsedMilliseconds < 250 : _placed == target);
     _wantedPath = path;
     _target = target;
+    _speed = speed;
     _playing = playing;
     if (still) return;
     _dirty = true;
@@ -79,15 +80,17 @@ class PictureFeed {
           }
         } else {
           _sinceCheck.reset();
+          final speed = _speed;
+          if (video.value.playbackSpeed != speed) await video.setPlaybackSpeed(speed);
           if (!video.value.isPlaying) {
-            if (_placed == null || (_placed! - _target).inMilliseconds.abs() > 120) await video.seekTo(_target);
+            if (_placed == null || (_placed! - _target).inMilliseconds.abs() > 120 * speed) await video.seekTo(_target);
             await video.play();
             _sinceSeek.reset();
           } else {
             final now = await video.position ?? _target;
             // Pular custa uma travadinha, então só quando a diferença aparece.
-            if ((now - _target).inMilliseconds.abs() > 180 && _sinceSeek.elapsedMilliseconds > 700) {
-              await video.seekTo(_target + const Duration(milliseconds: 60));
+            if ((now - _target).inMilliseconds.abs() > 180 * speed && _sinceSeek.elapsedMilliseconds > 700) {
+              await video.seekTo(_target + const Duration(milliseconds: 60) * speed);
               _sinceSeek.reset();
             }
           }
@@ -119,12 +122,13 @@ class PictureFeed {
 
 /// Um trecho corrido da faixa principal.
 class _Stretch {
-  const _Stretch(this.clip, this.index, this.start, this.source);
+  const _Stretch(this.clip, this.index, this.start, this.end, this.source);
   final MainClip clip;
   final int index;
   final Duration start;
+  final Duration end;
   final TimeRange source;
-  Duration get end => start + source.duration;
+  Duration sourceAt(Duration at) => source.start + (at - start) * clip.speed;
   String get key => '${clip.id}/$index/${source.start.inMilliseconds}';
 }
 
@@ -201,7 +205,7 @@ class StudioPlayer extends ChangeNotifier {
   /// O que a faixa principal mostra agora, e em que hora do arquivo.
   ({MainClip clip, Duration source})? get showing {
     final now = _current;
-    return now == null ? null : (clip: now.clip, source: now.source.start + (position.value - now.start));
+    return now == null ? null : (clip: now.clip, source: now.sourceAt(position.value));
   }
 
   /// Troca o que está sendo tocado.
@@ -222,9 +226,11 @@ class StudioPlayer extends ChangeNotifier {
   }
 
   Iterable<_Stretch> _cut(MainClip clip, Duration start) sync* {
+    final shown = clip.shown;
     for (final (index, range) in clip.keep.indexed) {
-      yield _Stretch(clip, index, start, range);
-      start += range.duration;
+      final end = start + shown[index].duration;
+      yield _Stretch(clip, index, start, end, range);
+      start = end;
     }
   }
 
@@ -353,8 +359,8 @@ class StudioPlayer extends ChangeNotifier {
       used = _feeds.firstWhere((feed) => feed.key == current.key, orElse: () =>
         _feeds.firstWhere((feed) => feed.opens(path), orElse: () =>
           _feeds.firstWhere((feed) => feed.key == null, orElse: () => _feeds.first)));
-      used.aim(path, current.source.start + (at - current.start),
-        playing: _playing, key: current.key);
+      used.aim(path, current.sourceAt(at),
+        playing: _playing, key: current.key, speed: current.clip.speed);
     }
     // O próximo trecho já fica aberto e parado no começo dele, para a emenda não
     // piscar.
@@ -380,8 +386,8 @@ class StudioPlayer extends ChangeNotifier {
       if (feed == null && _layerFeeds.length >= 2) continue;
       final inside = at >= layer.start;
       (feed ?? (_layerFeeds[layer.id] = PictureFeed(_feedChanged))).aim(files.pathOf(media),
-        inside ? sourceAt(layer.keep, at - layer.start) : layer.keep.first.start,
-        playing: _playing && inside, key: layer.id);
+        inside ? layer.sourceOf(at - layer.start) : layer.keep.first.start,
+        playing: _playing && inside, key: layer.id, speed: layer.speed);
     }
     if (current?.key != _shown) {
       _shown = current?.key;

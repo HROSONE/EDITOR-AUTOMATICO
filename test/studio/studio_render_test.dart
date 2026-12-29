@@ -19,7 +19,7 @@ TimeRange range(int start, int end) => TimeRange(ms(start), ms(end));
 
 /// Um vídeo em que a cor conta o quadro: vermelho nos segundos pares, azul nos
 /// ímpares, com um apito só nos ímpares.
-Future<void> _video(String path, {String size = '320x568', String rate = '30', int seconds = 6}) async {
+Future<void> video(String path, {String size = '320x568', String rate = '30', int seconds = 6}) async {
   final result = await Process.run('ffmpeg', ['-v', 'error', '-y',
     '-f', 'lavfi', '-i', 'color=red:s=$size:r=$rate:d=$seconds',
     '-f', 'lavfi', '-i', 'color=blue:s=$size:r=$rate:d=$seconds',
@@ -63,7 +63,7 @@ void main() {
   tearDown(() => folder.deleteSync(recursive: true));
 
   Future<StudioMedia> bring({String size = '320x568', String rate = '30'}) async {
-    await _video('${folder.path}/x.mp4', size: size, rate: rate);
+    await video('${folder.path}/x.mp4', size: size, rate: rate);
     return files.bring('${folder.path}/x.mp4', 'x.mp4');
   }
   Future<StudioMedia> photo() async {
