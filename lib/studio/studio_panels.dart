@@ -5,6 +5,7 @@ import '../services/edit_timeline.dart';
 import '../services/transcription_models.dart';
 import '../widgets/caption_font_picker.dart';
 import '../widgets/edit_widgets.dart';
+import '../widgets/gemini_consent.dart';
 import '../widgets/retakes_section.dart';
 import 'palette.dart';
 import 'studio_controller.dart';
@@ -108,7 +109,7 @@ class CutPanel extends StatelessWidget {
         description: c.pace.description, onChanged: (pace) => c.setPace(pace, items)),
       const SizedBox(height: 18),
       if (!allHeard) ...[
-        OutlinedButton.icon(onPressed: c.search != null ? null : () => onTell(c.cutRetakes(items)),
+        OutlinedButton.icon(onPressed: c.search != null ? null : () => onTell(askThenHear(context, () => c.cutRetakes(items))),
           icon: const Icon(Icons.replay), label: const Text('Tirar frases repetidas')),
         const SizedBox(height: 4),
         Text(c.search != null ? 'O app já está escutando a fala. Você pode continuar editando.'
@@ -142,7 +143,7 @@ class CaptionPanel extends StatelessWidget {
     });
     void change({CaptionStyle? style, CaptionPlace? place, bool bottom = false}) => c.setLook(CaptionLook(
       font: look.font, style: style ?? look.style, place: bottom ? null : place ?? look.place));
-    final create = FilledButton.icon(onPressed: c.search != null ? null : () => onTell(c.makeCaptions()), icon: const Icon(Icons.auto_awesome),
+    final create = FilledButton.icon(onPressed: c.search != null ? null : () => onTell(askThenHear(context, c.makeCaptions)), icon: const Icon(Icons.auto_awesome),
       label: Text(project.captions ? 'Legendar o que falta' : 'Criar legenda'));
     return StudioPanel(title: 'Legenda', onClose: onClose, children: [
       if (!project.captions) ...[

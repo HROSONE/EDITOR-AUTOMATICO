@@ -177,6 +177,8 @@ String soundCutFilter(EditTimeline timeline, {int groupSize = 25}) {
 class NarrationService {
   final _engine = SpeechEngine();
 
+  /// O que a pessoa deve saber sobre a última escuta.
+  String? get notice => _engine.notice;
   void cancel() => _engine.cancel();
 
   /// Acha as pausas e já deixa o áudio pronto.

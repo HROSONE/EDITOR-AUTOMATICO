@@ -92,6 +92,9 @@ class AutomaticEditorService {
 
   void cancel() => _engine.cancel();
 
+  /// O que a pessoa deve saber sobre a última escuta.
+  String? get notice => _engine.notice;
+
   Future<AutomaticTranscription> transcribe({
     required String videoPath,
     required String projectId,

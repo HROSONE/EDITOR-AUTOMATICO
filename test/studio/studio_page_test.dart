@@ -42,6 +42,8 @@ class _NoPlayer extends VideoPlayerPlatform {
 }
 
 class _Ears implements StudioEars {
+  @override
+  String? notice;
   int written = 0;
   Completer<void>? hold;
   double? Function()? bar;

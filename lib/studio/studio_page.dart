@@ -9,13 +9,17 @@ import 'package:share_plus/share_plus.dart';
 import 'package:video_player/video_player.dart';
 
 import '../widgets/edit_caption_dialog.dart';
+import '../widgets/gemini_consent.dart';
 import '../widgets/video_preview.dart';
+import 'assembly.dart';
+import 'assembly_sheets.dart';
 import 'effect_pack.dart';
 import 'effects_panel.dart';
 import 'motion_panels.dart';
 import 'palette.dart';
 import 'studio_controller.dart';
 import 'studio_ears.dart';
+import 'studio_eyes.dart';
 import 'studio_files.dart';
 import 'studio_panels.dart';
 import 'studio_project.dart';
@@ -56,7 +60,7 @@ enum _Panel { none, cut, caption, effects, volume, place, format, moves, joins }
 /// O editor: a prévia em cima, a linha do tempo no meio e os botões embaixo.
 class StudioPage extends StatefulWidget {
   const StudioPage({super.key, required this.files, required this.title, this.onRenamed, this.picked = const [],
-    this.picker = const PhonePicker(), this.ears, this.effects});
+    this.picker = const PhonePicker(), this.ears, this.eyes, this.effects});
   final StudioFiles files;
   final String title;
   final Future<void> Function(String title)? onRenamed;
@@ -65,6 +69,7 @@ class StudioPage extends StatefulWidget {
   final List<PickedFile> picked;
   final StudioPicker picker;
   final StudioEars? ears;
+  final StudioEyes? eyes;
   final EffectPack? effects;
 
   @override
@@ -72,7 +77,7 @@ class StudioPage extends StatefulWidget {
 }
 
 class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, WidgetsBindingObserver {
-  late final StudioController _c = StudioController(widget.files, this, ears: widget.ears);
+  late final StudioController _c = StudioController(widget.files, this, ears: widget.ears, eyes: widget.eyes);
   late final EffectPack _effects = widget.effects ?? EffectPack();
   String _effectKind = EffectsPanel.categories.first;
   late String _title = widget.title;
@@ -199,6 +204,22 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
       return _say('Não achou o áudio? Na tela de arquivos, toque nos três risquinhos no alto e escolha “Áudio” ou “Downloads”.');
     }
     await _tell(_c.addSound(picked, voice: voice));
+  }
+
+  /// A tesoura pergunta: montar o vídeo todo ou só cortar as pausas.
+  Future<void> _build() async {
+    final all = await showModalBottomSheet<bool>(context: context, backgroundColor: Palette.surface, showDragHandle: true,
+      isScrollControlled: true, builder: (_) => const BuildChoiceSheet());
+    if (all == null || !mounted) return;
+    if (!all) return _cut(null);
+    final steps = await showModalBottomSheet<Set<AssemblyStep>>(context: context, backgroundColor: Palette.surface,
+      showDragHandle: true, isScrollControlled: true, builder: (_) => const AssemblySheet());
+    if (steps == null || !mounted) return;
+    final listens = steps.contains(AssemblyStep.captions) || steps.contains(AssemblyStep.retakes);
+    if (listens && !await askGemini(context, GeminiUse.sound) || !mounted) return;
+    if (steps.contains(AssemblyStep.eyes) && !await askGemini(context, GeminiUse.pictures) || !mounted) return;
+    _close();
+    await _tell(_c.assemble(steps, _effects));
   }
 
   /// Um toque já corta; o painel mostra o que saiu e deixa ajustar.
@@ -376,7 +397,7 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
     final item = _c.selected;
     if (item == null) {
       return [
-        _Tool(Icons.content_cut, 'Corte automático', () => _cut(null), strong: true),
+        _Tool(Icons.content_cut, 'Montar ou cortar', _build, strong: true),
         _Tool(Icons.subtitles_outlined, 'Legenda', () => _open(_Panel.caption), color: Palette.caption),
         _Tool(Icons.graphic_eq, 'Efeitos sonoros', () => _open(_Panel.effects), color: Palette.effect),
         _Tool(Icons.music_note, 'Música ou voz', _addSound, color: Palette.voice),

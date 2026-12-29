@@ -168,6 +168,20 @@ class StudioFiles {
     ]..sort((a, b) => a.path.compareTo(b.path));
   }
 
+  /// Uma foto pequena de como o arquivo está em [at].
+  Future<Uint8List> glimpse(StudioMedia media, Duration at) async {
+    final file = File('${folder.path}/olhada.jpg');
+    try {
+      await tools.ffmpeg([
+        if (media.kind == MediaKind.video) ...['-ss', (at.inMilliseconds / 1000).toStringAsFixed(3)],
+        '-i', pathOf(media), '-map', '0:v:0', '-frames:v', '1',
+        '-vf', 'scale=512:512:force_original_aspect_ratio=decrease', '-q:v', '6', file.path]);
+      return await file.readAsBytes();
+    } finally {
+      if (await file.exists()) await file.delete();
+    }
+  }
+
   /// O som do vídeo inteiro, igual na prévia e no vídeo pronto.
   Future<void> mix(StudioProject project, String output) =>
       mixSound(planSound(project, wavOf), project.duration, output);

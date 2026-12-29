@@ -6,7 +6,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
-import '../services/app_updater.dart';
 import '../services/project_covers.dart';
 import '../services/project_store.dart';
 import '../services/speech_engine.dart';
@@ -18,6 +17,7 @@ import '../studio/studio_project.dart';
 import '../widgets/share_app_sheet.dart';
 import '../widgets/update_banner.dart';
 import 'narration_page.dart';
+import 'settings_page.dart';
 import 'video_editor_page.dart';
 
 class EditorHomePage extends StatefulWidget {
@@ -266,10 +266,10 @@ class _EditorHomePageState extends State<EditorHomePage> {
         const UpdateBanner(),
         Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
           const Expanded(child: FittedBox(alignment: Alignment.centerLeft, fit: BoxFit.scaleDown, child: _Logo())),
-          IconButton(tooltip: 'Sobre', color: Palette.navy, icon: const Icon(Icons.info_outline),
-            onPressed: () => showAboutDialog(
-              context: context, applicationName: 'Editor Automático', applicationVersion: AppBuild.version,
-              applicationLegalese: 'Processamento local. Seus arquivos não são enviados automaticamente.')),
+          IconButton.filled(tooltip: 'Ajustes', icon: const Icon(Icons.settings_outlined),
+            style: IconButton.styleFrom(backgroundColor: Colors.white, foregroundColor: Palette.navy,
+              fixedSize: const Size.square(46), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14))),
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const SettingsPage()))),
         ]),
         const Text('Corta as pausas, tira as frases repetidas e põe a legenda por você.',
           style: TextStyle(color: Palette.navy, fontSize: 15.5, height: 1.32, fontWeight: FontWeight.w600)),

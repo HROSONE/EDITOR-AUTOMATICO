@@ -20,6 +20,7 @@ import '../widgets/caption_font_picker.dart';
 import '../widgets/caption_stage.dart';
 import '../widgets/edit_caption_dialog.dart';
 import '../widgets/edit_widgets.dart';
+import '../widgets/gemini_consent.dart';
 import '../widgets/retakes_section.dart';
 import '../widgets/video_preview.dart';
 
@@ -208,6 +209,7 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
       );
       if (confirmed != true || !mounted) return;
     }
+    if (!await askGemini(context, GeminiUse.sound) || !mounted) return;
     // O resultado anterior só sai quando o novo chega: cancelar não perde nada.
     setState(() {
       _busy = true;
@@ -235,7 +237,7 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
       if (!mounted) return;
       setState(() {
         _result = result;
-        _stage = 'Pronto. Confira o texto e gere o vídeo.';
+        _stage = [if (_service.notice case final notice?) notice, 'Pronto. Confira o texto e gere o vídeo.'].join(' ');
       });
       await _persist();
       unawaited(_loadSource());

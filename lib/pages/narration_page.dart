@@ -15,6 +15,7 @@ import '../services/retakes.dart';
 import '../services/speech_engine.dart';
 import '../services/transcription_models.dart';
 import '../widgets/edit_widgets.dart';
+import '../widgets/gemini_consent.dart';
 import '../widgets/retakes_section.dart';
 import '../widgets/video_preview.dart';
 
@@ -103,10 +104,11 @@ class _NarrationPageState extends State<NarrationPage> {
 
   Future<void> _transcribe({bool repeatsOnly = false}) async {
     final current = _narration;
-    if (current == null) return;
+    if (current == null || !await askGemini(context, GeminiUse.sound) || !mounted) return;
     await _work((onStage, onProgress) => _service.transcribe(current,
       audioPath: widget.audioPath, projectId: widget.projectId, title: widget.title,
       model: _model, repeatsOnly: repeatsOnly, onStage: onStage, onProgress: onProgress));
+    if (_service.notice case final notice? when mounted && _error == null) _say(notice);
   }
 
   /// Faz um trabalho demorado mostrando o andamento. O resultado anterior só sai

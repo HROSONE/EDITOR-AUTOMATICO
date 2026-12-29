@@ -159,19 +159,19 @@ List<TimeRange> splitPhrases(Float32List samples, List<TimeRange> speech, Iterab
 ///
 /// Quem erra repete logo em seguida, e o Whisper, quando ouve as duas vezes
 /// juntas, escreve uma só. Longe uma da outra, ele escreve as duas.
-List<Listening> planListening(List<TimeRange> phrases) {
+List<Listening> planListening(List<TimeRange> phrases, {Duration longest = _longest}) {
   if (phrases.isEmpty) return const [];
   final length = phrases.fold(Duration.zero, (sum, phrase) => sum + phrase.duration + _between);
   final spoken = [for (var i = 0; i < phrases.length; i++) i];
   // Uma frase comprida só cabe numa escuta quase vazia. Se as curtas já ocuparam
   // todas, em vez de gastar mais uma, as compridas entram primeiro.
-  final longest = [...spoken]
+  final longestFirst = [...spoken]
     ..sort((a, b) {
       final longer = phrases[b].duration.compareTo(phrases[a].duration);
       return longer != 0 ? longer : a - b;
     });
-  for (var count = max(min(2, phrases.length), (length / _longest).ceil());; count++) {
-    final windows = _pack(phrases, spoken, count) ?? _pack(phrases, longest, count);
+  for (var count = max(min(2, phrases.length), (length / longest).ceil());; count++) {
+    final windows = _pack(phrases, spoken, count, longest) ?? _pack(phrases, longestFirst, count, longest);
     if (windows == null) continue;
     return [
       for (final window in windows)
@@ -182,7 +182,7 @@ List<Listening> planListening(List<TimeRange> phrases) {
 }
 
 /// As frases em [count] escutas, postas na ordem de [order], ou nulo se não cabem.
-List<List<int>>? _pack(List<TimeRange> phrases, List<int> order, int count) {
+List<List<int>>? _pack(List<TimeRange> phrases, List<int> order, int count, Duration longest) {
   final windows = [for (var i = 0; i < count; i++) <int>{}];
   final lengths = List.filled(count, Duration.zero);
   for (final i in order) {
@@ -191,7 +191,7 @@ List<List<int>>? _pack(List<TimeRange> phrases, List<int> order, int count) {
     for (var k = 0; k < count; k++) {
       final window = windows[k];
       if (window.isNotEmpty && (window.contains(i - 1) || window.contains(i + 1) ||
-          lengths[k] + _between + own > _longest)) {
+          lengths[k] + _between + own > longest)) {
         continue;
       }
       if (best == null || lengths[k] < lengths[best]) best = k;
@@ -207,23 +207,23 @@ List<List<int>>? _pack(List<TimeRange> phrases, List<int> order, int count) {
 ///
 /// Para quando nada no som se repete: o Whisper entende melhor uma frase junto da
 /// que veio antes.
-List<Listening> planInOrder(List<TimeRange> phrases) {
+List<Listening> planInOrder(List<TimeRange> phrases, {Duration longest = _longest}) {
   if (phrases.isEmpty) return const [];
   Duration gap(int i) => i == 0 ? Duration.zero : _earlier(phrases[i].start - phrases[i - 1].end, _between);
   var total = Duration.zero;
   for (final (i, phrase) in phrases.indexed) {
     total += gap(i) + phrase.duration;
   }
-  final count = (total / _longest).ceil();
+  final count = (total / longest).ceil();
   // Do tamanho igual para todas até o maior que cabe, para não sobrar uma quase vazia.
   for (var limit = total ~/ count;; limit += const Duration(milliseconds: 500)) {
-    limit = _earlier(limit, _longest);
+    limit = _earlier(limit, longest);
     final result = [Listening()];
     for (final (i, phrase) in phrases.indexed) {
       if (i > 0 && result.last.length + gap(i) + phrase.duration > limit) result.add(Listening());
       result.last.add([phrase], silence: gap(i));
     }
-    if (result.length <= count || limit == _longest) return result;
+    if (result.length <= count || limit == longest) return result;
   }
 }
 
@@ -311,10 +311,12 @@ Future<List<Retake>> _findRetakes(List<CaptionWord> words, List<TimeRange> speec
 /// são ouvidas outra vez, e só o texto do resto é escrito.
 ///
 /// Onde o som se repete muito e o texto não confirma, [careful] ouve de novo.
+/// Cada escuta tem no máximo [longest]: o que cabe de uma vez no Whisper.
 Future<Heard> hear(Float32List samples, List<TimeRange> speech, List<Restart> hints, {
   List<Retake>? known,
   required Listen listen,
   Listen? careful,
+  Duration longest = _longest,
   required void Function(int part, int parts) onPart,
   required void Function(double progress) onProgress,
 }) async {
@@ -349,7 +351,7 @@ Future<Heard> hear(Float32List samples, List<TimeRange> speech, List<Restart> hi
     final phrases = splitPhrases(samples, speech, [for (final range in kept) ...[range.start, range.end]]..sort());
     // Uma repetição que ficou não pode ser ouvida junto da outra vez em que foi dita.
     final cues = speech.isEmpty ? <RecognizedCue>[]
-        : await run(kept.isEmpty ? planInOrder(phrases) : planListening(phrases));
+        : await run(kept.isEmpty ? planInOrder(phrases, longest: longest) : planListening(phrases, longest: longest));
     onProgress(1);
     List<SubtitleCueData> inside(TimeRange range) => [
       for (final cue in cues)
@@ -372,13 +374,13 @@ Future<Heard> hear(Float32List samples, List<TimeRange> speech, List<Restart> hi
   final phrases = splitPhrases(samples, speech, [for (final hint in hints) hint.start]);
   // O som se repete em quase toda frase falada de novo. Se não se repete em lugar
   // nenhum, ela é ouvida em ordem, e o texto ainda é conferido.
-  var cues = await run(hints.isEmpty ? planInOrder(phrases) : planListening(phrases));
+  var cues = await run(hints.isEmpty ? planInOrder(phrases, longest: longest) : planListening(phrases, longest: longest));
   Future<List<Retake>> search() => _findRetakes(
     [for (final cue in cues) ...cue.words]..sort((a, b) => a.start.compareTo(b.start)), speech, hints);
   var retakes = await search();
   final doubts = doubtfulPhrases(phrases, hints, retakes);
   if (doubts.isNotEmpty) {
-    final again = await run(planListening(doubts), careful);
+    final again = await run(planListening(doubts, longest: longest), careful);
     // Se desta vez não se entendeu nada, vale o que já tinha sido ouvido.
     final better = [for (final phrase in doubts) if (cuesWithin(again, phrase).isNotEmpty) phrase];
     cues = [...cuesOutside(cues, better), for (final phrase in better) ...cuesWithin(again, phrase)]
