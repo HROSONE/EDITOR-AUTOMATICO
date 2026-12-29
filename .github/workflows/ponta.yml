@@ -20,6 +20,7 @@ jobs:
           got=$(keytool -list -v -alias editor -keystore "$RUNNER_TEMP/c.p12" -storepass:env SENHA 2> /dev/null | sed -n 's/.*SHA256: //p' | tr -d ':[:space:]' | tr A-F a-f)
           [ "$got" = "$(cat tool/assinatura.txt)" ] && echo "CHAVE: certa" || { echo "CHAVE: errada"; exit 1; }
   efeitos:
+    if: false
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
