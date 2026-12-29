@@ -1,1 +1,2 @@
 Agora dá para gravar a narração dentro do app: toque em “Só áudio” na tela inicial, ou em “Música ou voz” dentro do vídeo.
+Só desta vez é preciso tirar o app e instalar o novo, e tirar o app apaga os projetos. Antes, abra a engrenagem e use “Guardar os projetos”. Depois, no app novo, use “Trazer de volta”.
