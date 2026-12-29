@@ -80,6 +80,11 @@ sh('wm size 720x1560'); sh('wm density 280'); time.sleep(20)
 for f, t in [('narracao teste.m4a', '/sdcard/Download/'), ('musica teste.m4a', '/sdcard/Download/'), ('video_teste.mp4', '/sdcard/Movies/'), ('video_errado.mp4', '/sdcard/Movies/'),
              ('camada.png', '/sdcard/Pictures/'), ('foto tres.jpg', '/sdcard/Pictures/'), ('cena dois.mp4', '/sdcard/Movies/'), ('cena um.mp4', '/sdcard/Movies/')]: adb('push', f'{d}/{f}', t)
 sh('content call --uri content://media --method scan_volume --arg external_primary')
+for _ in range(40):
+    listed = sh('content query --uri content://media/external/file --projection _display_name')
+    if all(x in listed for x in ('cena um.mp4', 'cena dois.mp4', 'camada.png', 'foto tres.jpg', 'narracao teste')): break
+    time.sleep(3); sh('content call --uri content://media --method scan_volume --arg external_primary')
+else: print('a galeria do emulador não listou tudo', listed)
 err = r'Não foi|Não conse|Falhou|Exception|parou'
 
 for _ in range(30):
