@@ -31,4 +31,15 @@ void main() {
     expect((media.width, media.height), (360, 640));
     expect(Directory('${folder.path}/p/midia').listSync().length, 1);
   });
+
+  test('a faixa tem uma imagem por segundo, mesmo com um só quadro completo no arquivo', skip: !HostMediaTools.available, () async {
+    final folder = Directory.systemTemp.createTempSync();
+    addTearDown(() => folder.deleteSync(recursive: true));
+    final result = Process.runSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=30:d=6',
+      '-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-g', '250', '${folder.path}/v.mp4']);
+    expect(result.exitCode, 0, reason: '${result.stderr}');
+    final files = StudioFiles(Directory('${folder.path}/p'), HostMediaTools());
+    final media = await files.bring('${folder.path}/v.mp4', 'v.mp4');
+    expect((await files.thumbs(media)).length, 6);
+  });
 }
