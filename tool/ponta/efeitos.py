@@ -139,16 +139,17 @@ tap('Soco$'); time.sleep(1); photo('5-soco'); tap('Pôr aqui')
 until(lambda: len(studio()['sounds']) == 1, 40, 'o soco entrou'); time.sleep(3); photo('6-soco-no-video'); print(shown())
 p = studio(); print(p['sounds'], [m['name'] for m in p['media']]); assert p['sounds'][0]['effect'] and p['sounds'][0]['startMs'] == 0; ok('o soco está no começo')
 # Anda e põe um whoosh, depois troca de tipo no "Outro efeito".
-line = next(b for t, b, _ in nodes() if t.startswith('Vídeo ')); y = (line[1] + line[3]) // 2
+line = next(b for t, b, _ in nodes() if re.match(r'Vídeo \d+$', t)); y = (line[1] + line[3]) // 2
 sh(f'input swipe 600 {y} 250 {y} 700'); time.sleep(2)
 if find('Outro efeito'): tap('Outro efeito')
 else: tap('Efeitos sonoros')
 for _ in range(4): sh('input swipe 200 860 600 860 200') if not find('Whoosh$') else None
 tap('Whoosh$'); time.sleep(1); tap('Pôr aqui'); until(lambda: len(studio()['sounds']) == 2, 40, 'o whoosh entrou'); time.sleep(2); photo('7-dois-efeitos')
 tap('Tocar$'); time.sleep(3); photo('8-tocando')
-if find('Pausar$'): tap('Pausar$', 5)
+wait('Tocar$', 60)
 p = studio(); print(p['sounds']); file = export(); total = length(p['clips'][0]['keep']); got = seconds(file) * 1000; print(total, got); assert abs(got - total) < 120
 raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', file, '-ac', '1', '-ar', '8000', '-f', 's16le', '-'], capture_output=True).stdout
+assert p['sounds'][1]['startMs'] > 1000, 'o segundo efeito não andou'
 w = struct.unpack(f'<{len(raw)//2}h', raw); level = [max(map(abs, w[i:i+800]), default=0) for i in range(0, len(w), 800)]; print('som a cada décimo:', level)
 inside = lambda t: any(s['startMs'] - 100 <= t <= s['startMs'] + length(s['keep']) + 150 for s in p['sounds'])
 for s in p['sounds']:
