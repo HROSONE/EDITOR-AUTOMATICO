@@ -20,8 +20,11 @@ import 'studio/host_tools.dart';
 
 class _Picker extends StudioPicker {
   List<PickedFile> next = const [];
+  List<PickedFile> inFiles = const [];
   @override
   Future<List<PickedFile>> pictures() async => next;
+  @override
+  Future<List<PickedFile>> pictureFiles() async => inFiles;
   @override
   Future<PickedFile?> sound() async => null;
 }
@@ -164,8 +167,13 @@ void main() {
     await until(() => !shows(find.text('Abrindo…')));
     expect(find.text('2'), findsOneWidget);
 
-    picker.next = [(path: clip, name: 'um.mp4')];
-    await tester.tap(find.text('Criar vídeo'));
+    // Quem não achou na galeria vai aos arquivos pelo aviso.
+    picker.inFiles = [(path: clip, name: 'um.mp4')];
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 150));
+    }
+    expect(find.text('Não achou na galeria?'), findsOneWidget);
+    await tester.tap(find.text('Abrir arquivos'));
     await until(() => shows(find.byType(StudioStage)) &&
         tester.widget<StudioStage>(find.byType(StudioStage)).controller.project.clips.length == 1);
     await until(() => tester.widget<StudioStage>(find.byType(StudioStage)).controller.job == null);

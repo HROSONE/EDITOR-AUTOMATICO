@@ -17,6 +17,7 @@ import 'effect_pack.dart';
 import 'effects_panel.dart';
 import 'motion_panels.dart';
 import 'palette.dart';
+import '../services/gallery.dart';
 import 'studio_controller.dart';
 import 'studio_ears.dart';
 import 'studio_eyes.dart';
@@ -31,7 +32,12 @@ typedef PickedFile = ({String path, String name});
 /// Abre a galeria ou os arquivos do celular.
 abstract class StudioPicker {
   const StudioPicker();
+
+  /// Vídeos e fotos, pela galeria.
   Future<List<PickedFile>> pictures();
+
+  /// Vídeos e fotos, pela tela de arquivos.
+  Future<List<PickedFile>> pictureFiles();
   Future<PickedFile?> sound();
 }
 
@@ -47,13 +53,23 @@ class PhonePicker extends StudioPicker {
   }
 
   @override
-  Future<List<PickedFile>> pictures() => _pick(FileType.media, several: true);
+  Future<List<PickedFile>> pictures() async {
+    try {
+      return await const PhoneGallery().pick();
+    } on NoGallery {
+      return pictureFiles();
+    }
+  }
+
+  @override
+  Future<List<PickedFile>> pictureFiles() => _pick(FileType.media, several: true);
   @override
   Future<PickedFile?> sound() async => (await _pick(FileType.audio, several: false)).firstOrNull;
 }
 
-/// A tela de arquivos do Android abre no último lugar usado, que pode não ter o que a pessoa procura.
-const picturesHint = 'Não achou seus vídeos? Na tela de arquivos, toque nos três risquinhos no alto e escolha “Vídeos” ou “Imagens”.';
+/// Nem tudo aparece na galeria: o que veio por outro aplicativo pode estar só nos arquivos.
+const picturesHint = 'Não achou na galeria?';
+const filesButton = 'Abrir arquivos';
 
 enum _Panel { none, cut, caption, effects, volume, place, format, moves, joins }
 
@@ -90,6 +106,7 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
 
   /// O recado curto aparece em cima da prévia, para não tapar os botões.
   String? _said;
+  VoidCallback? _offer;
   Timer? _hush;
   String? _error;
 
@@ -132,13 +149,13 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
     if (widget.picked.isNotEmpty) await _tell(_c.addClips(widget.picked));
   }
 
-  void _say(String text, {bool stay = false}) {
+  void _say(String text, {bool stay = false, VoidCallback? offer}) {
     if (!mounted) return;
     _hush?.cancel();
-    _hush = stay ? null : Timer(Duration(seconds: text.length > 90 ? 8 : 4), () {
+    _hush = stay ? null : Timer(Duration(seconds: text.length > 90 || offer != null ? 8 : 4), () {
       if (mounted) setState(() => _said = null);
     });
-    setState(() => _said = text);
+    setState(() { _said = text; _offer = offer; });
   }
 
   Future<void> _tell(Future<String?> message) async {
@@ -168,17 +185,24 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
     }
   }
 
-  Future<void> _addClips() async {
-    final picked = await _choose<List<PickedFile>>(widget.picker.pictures);
-    if (picked == null || !mounted) return;
-    if (picked.isEmpty) return _say(picturesHint);
+  /// Quem não achou na galeria pode ir aos arquivos pelo aviso.
+  Future<List<PickedFile>?> _pictures(bool files, Future<void> Function({bool files}) again) async {
+    final picked = await _choose<List<PickedFile>>(files ? widget.picker.pictureFiles : widget.picker.pictures);
+    if (picked == null || !mounted) return null;
+    if (picked.isNotEmpty) return picked;
+    if (!files) _say(picturesHint, offer: () => again(files: true));
+    return null;
+  }
+
+  Future<void> _addClips({bool files = false}) async {
+    final picked = await _pictures(files, _addClips);
+    if (picked == null) return;
     await _tell(_c.addClips(picked));
   }
 
-  Future<void> _addLayer() async {
-    final picked = await _choose<List<PickedFile>>(widget.picker.pictures);
-    if (picked == null || !mounted) return;
-    if (picked.isEmpty) return _say(picturesHint);
+  Future<void> _addLayer({bool files = false}) async {
+    final picked = await _pictures(files, _addLayer);
+    if (picked == null) return;
     final before = _c.project.layers.length;
     await _tell(_c.addLayers(picked));
     if (mounted && _c.project.layers.length > before) _say('Arraste a camada em cima do vídeo. Com dois dedos ela cresce.');
@@ -298,7 +322,7 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
                   child: Stack(fit: StackFit.expand, children: [
                     StudioStage(controller: _c, touchable: _c.job == null,
                       showCaption: _panel == _Panel.caption && _c.job == null),
-                    if (_said case final text?) _Said(text),
+                    if (_said case final text?) _Said(text, offer: _offer),
                   ])))),
                 _Transport(controller: _c, onFullscreen: _fullscreen,
                   onPoint: _panel == _Panel.none && _c.selected is MainClip ? _point : null),
@@ -574,17 +598,23 @@ class _FullscreenStageState extends State<_FullscreenStage> {
 }
 
 class _Said extends StatelessWidget {
-  const _Said(this.text);
+  const _Said(this.text, {this.offer});
   final String text;
+  final VoidCallback? offer;
 
   @override
-  Widget build(BuildContext context) => IgnorePointer(child: Align(alignment: Alignment.bottomCenter,
+  Widget build(BuildContext context) => IgnorePointer(ignoring: offer == null, child: Align(alignment: Alignment.bottomCenter,
     child: Semantics(liveRegion: true, child: Container(
       margin: const EdgeInsets.fromLTRB(20, 0, 20, 10), padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
       decoration: BoxDecoration(color: Palette.paper, borderRadius: BorderRadius.circular(12),
         boxShadow: const [BoxShadow(color: Colors.black45, blurRadius: 12)]),
-      child: Text(text, textAlign: TextAlign.center,
-        style: const TextStyle(color: Palette.navy, fontSize: 13.5, fontWeight: FontWeight.w600))))));
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        Text(text, textAlign: TextAlign.center,
+          style: const TextStyle(color: Palette.navy, fontSize: 13.5, fontWeight: FontWeight.w600)),
+        if (offer != null)
+          TextButton(onPressed: offer, style: TextButton.styleFrom(foregroundColor: Palette.red),
+            child: const Text(filesButton, style: TextStyle(fontWeight: FontWeight.w700))),
+      ])))));
 }
 
 /// Tocar, a barra do tempo e sair da tela cheia.
