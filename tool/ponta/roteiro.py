@@ -64,7 +64,7 @@ def pick(button, name):
                 if touch('Show roots') and touch('Recent$') and find(name): return tap(name)
             if find('Show roots') and find('No items'):
                 print('recentes vazio, abrindo a lista de lugares')
-                for place in ('Audio$', 'Downloads$'):
+                for place in ('Downloads$', 'Audio$'):
                     if touch('Show roots') and touch(place) and find(name): return tap(name)
             time.sleep(1)
         print('não achei, tentando de novo', shown()); back(); time.sleep(3)
@@ -165,9 +165,10 @@ def novo():
     tap('Música ou voz'); wait('Narração', 10); photo('musica-ou-voz'); tap('Narração')
     end = time.time() + 40
     while time.time() < end and not find('narracao teste.*'):
-        if find('Show roots') and find('No items'):
-            tap('Show roots'); tap('(Audio|Downloads)$')
-        time.sleep(1)
+        if find('Unknown$'): tap('Unknown$')
+        elif find('Show roots') and (find('No items') or find('Audio$')):
+            tap('Show roots'); tap('Downloads$')
+        time.sleep(2)
     tap('narracao teste.*'); until(lambda: len(studio()['sounds']) == 1, 60, 'a narração entrou')
     wait('Cortar narração', 60); time.sleep(6); photo('narracao'); raw = length(studio()['sounds'][0]['keep'])
     tap('Cortar narração'); until(lambda: len(studio()['sounds'][0]['keep']) > 1, 120, 'cortou'); wait('Pausas cortadas', 20)
