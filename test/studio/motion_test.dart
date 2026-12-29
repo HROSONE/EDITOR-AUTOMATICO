@@ -84,9 +84,9 @@ void main() {
   });
 
   test('a conta por quadro dá o valor certo em cada um', () {
-    final text = valueByFrame([5, 5, 6, 7, 7, 7, 9]);
+    final text = valueByFrame([5, 5, 6, 7, 7, 7, 9], 10);
     int read(String text, int n) {
-      final match = RegExp(r'^if\(lt\(n\\,(\d+)\)\\,').firstMatch(text);
+      final match = RegExp(r'^if\(lt\(t\\,([\d.]+)\)\\,').firstMatch(text);
       if (match == null) return int.parse(text);
       var depth = 0, cut = 0;
       final rest = text.substring(match.end, text.length - 1);
@@ -95,7 +95,7 @@ void main() {
         if (rest[i] == ')') depth--;
         if (rest[i] == ',' && depth == 0) { cut = i; break; }
       }
-      return read(n < int.parse(match[1]!) ? rest.substring(0, cut - 1) : rest.substring(cut + 1), n);
+      return read(n / 10 < double.parse(match[1]!) ? rest.substring(0, cut - 1) : rest.substring(cut + 1), n);
     }
     expect([for (var n = 0; n < 7; n++) read(text, n)], [5, 5, 6, 7, 7, 7, 9]);
   });
@@ -144,7 +144,7 @@ void main() {
       }()];
     }
 
-    test('a imagem vai exatamente para onde a prévia mostra', () => TestWidgetsFlutterBinding.instance.runAsync(() async {
+    test('a imagem vai exatamente para onde a prévia mostra', onMachine(() async {
       final v = await bring();
       final points = [Keyframe(ms(0), Pose.still), Keyframe(ms(1000), const Pose(zoom: 1.4, turn: 0.3, x: -0.1, y: 0.2)),
         Keyframe(ms(2000), const Pose(zoom: 0.7, turn: -0.5, x: 0.05))];
@@ -159,7 +159,7 @@ void main() {
       }
     }));
 
-    test('cada movimento sai sem beirada preta e com todos os quadros', () => TestWidgetsFlutterBinding.instance.runAsync(() async {
+    test('cada movimento sai sem beirada preta e com todos os quadros', onMachine(() async {
       final v = await bring(seconds: 16);
       final kinds = MoveKind.values;
       final project = StudioProject(media: {v.id: v}, clips: [MainClip(id: 'a', media: v.id, keep: [range(0, 16000)],
@@ -170,7 +170,7 @@ void main() {
       expect([for (final (i, frame) in frames.indexed) if (frame.black > 60) (i, frame.black)], isEmpty);
     }));
 
-    test('transições: clarão, escuro e giro bem na emenda', () => TestWidgetsFlutterBinding.instance.runAsync(() async {
+    test('transições: clarão, escuro e giro bem na emenda', onMachine(() async {
       final v = await bring();
       MainClip clip(String id, JoinKind? join) => MainClip(id: id, media: v.id, keep: [range(0, 1000)], join: join);
       final project = StudioProject(media: {v.id: v}, clips: [clip('a', JoinKind.flash), clip('b', JoinKind.dark),
@@ -187,7 +187,7 @@ void main() {
       expect((frames[89].at ?? const Offset(9, 9) - const Offset(0.25, -0.44)).distance, greaterThan(0.1));
     }));
 
-    test('foto parada e vídeo deitado também se mexem', () => TestWidgetsFlutterBinding.instance.runAsync(() async {
+    test('foto parada e vídeo deitado também se mexem', onMachine(() async {
       final v = await bring(size: '640x360');
       final photo = '${folder.path}/f.png';
       Process.runSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i',

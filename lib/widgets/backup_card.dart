@@ -40,6 +40,7 @@ class _BackupCardState extends State<BackupCard> {
   double? _done;
   String? _message;
   bool _failed = false;
+  final _answer = GlobalKey();
 
   @override
   void dispose() {
@@ -68,7 +69,15 @@ class _BackupCardState extends State<BackupCard> {
     } finally {
       await DeviceBridge.keepScreenOn(false);
     }
-    if (mounted) setState(() { _busy = false; _running = null; _message = message; _failed = failed; });
+    if (!mounted) return;
+    setState(() { _busy = false; _running = null; _message = message; _failed = failed; });
+    // Em tela pequena a resposta nasce embaixo da dobra.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_answer.currentContext case final place? when place.mounted) {
+        Scrollable.ensureVisible(place, duration: const Duration(milliseconds: 250),
+          alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd);
+      }
+    });
   }
 
   void _step(double done) {
@@ -164,8 +173,8 @@ class _BackupCardState extends State<BackupCard> {
           Align(alignment: Alignment.centerRight,
             child: TextButton(onPressed: () => _running?.cancel(), child: const Text('Cancelar'))),
         ],
-        if (_message case final message?) Semantics(container: true, liveRegion: true, child: Padding(
-          padding: const EdgeInsets.only(top: 12), child: Text(message, style: TextStyle(height: 1.4,
+        if (_message case final message?) Semantics(key: _answer, container: true, liveRegion: true, child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 12), child: Text(message, style: TextStyle(height: 1.4,
             color: _failed ? Theme.of(context).colorScheme.error : Palette.voice)))),
       ])));
   }

@@ -185,4 +185,10 @@ tap('Tocar$'); time.sleep(3); photo('22-tocando'); wait('Tocar$', 90)
 file = export(); total = sum(length(c['keep']) for c in p['clips']); got = seconds(file) * 1000; print(total, got); assert abs(got - total) < 150
 for i, at in enumerate([.1, .3, .5, .7, .9]):
     subprocess.run(['ffmpeg', '-v', 'error', '-y', '-ss', f'{got*at/1000:.2f}', '-i', file, '-frames:v', '1', f'{d}/telas/montar-quadro{i}.png'])
+raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', file, '-vf', 'scale=90:160:flags=area', '-pix_fmt', 'gray', '-f', 'rawvideo', '-'], capture_output=True).stdout
+dark = []
+for n in range(len(raw) // 14400):
+    f = raw[n*14400:(n+1)*14400]; side = lambda x: max(f[x::90])
+    if max(side(30), side(45), side(60)) > 60 and min(side(0), side(89)) < 30: dark.append(n)
+print('quadros:', len(raw) // 14400, 'com beirada preta:', dark[:40]); assert not dark, 'beirada preta no vídeo salvo'; ok('nenhuma beirada preta')
 print('TUDO CERTO')

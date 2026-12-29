@@ -38,6 +38,21 @@ void main() {
       await tester.tap(find.text('Trazer de volta'));
       await until('já estão no app');
 
+      // Numa tela baixa, a resposta sobe para onde dá para ler.
+      tester.view.physicalSize = const Size(400, 330);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(card('${downloads.path}/'));
+      await tester.tap(find.text('Guardar agora'));
+      await until('1 projeto guardado em Downloads');
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(tester.getRect(find.textContaining('1 projeto guardado em Downloads')).bottom, lessThanOrEqualTo(330));
+      tester.view.reset();
+      downloads.listSync().skip(1).toList().forEach((file) => file.deleteSync());
+      await tester.pumpWidget(const SizedBox());
+
       // Onde Downloads não aceita, abre o compartilhar.
       final sent = <String>[];
       await tester.pumpWidget(card('${root.path}/nao-existe/Download', sent: sent));
