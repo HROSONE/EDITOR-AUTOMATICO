@@ -15,6 +15,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with: {channel: stable, flutter-version: 3.47.9, cache: true}
       - name: Build
+        timeout-minutes: 13
         run: |
           flutter create . --platforms=android --project-name editor_automatico > /dev/null
           python3 tool/preparar_android.py b633265c216ee03c7

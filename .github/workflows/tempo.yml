@@ -1,7 +1,7 @@
 name: Tempo (temporário)
 on:
   push:
-    branches: [teste-editor]
+    branches: [nunca-mais]
 permissions:
   contents: read
 jobs:
