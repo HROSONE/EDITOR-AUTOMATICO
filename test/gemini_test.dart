@@ -1,0 +1,146 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:editor_automatico/services/caption_words.dart';
+import 'package:editor_automatico/services/gemini.dart';
+import 'package:editor_automatico/services/speech_engine.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory folder;
+  late HttpServer server;
+  late Gemini gemini;
+  final asked = <({String path, String? key, Map<String, dynamic>? body})>[];
+  late (int, Object?) Function(int asked, String path) answer;
+
+  Map<String, Object?> parts(List<Object?> parts) => {'candidates': [{'content': {'parts': parts}}]};
+
+  setUp(() async {
+    HttpOverrides.global = null;
+    folder = await Directory.systemTemp.createTemp('gemini');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('plugins.flutter.io/path_provider'), (_) async => '${folder.path}/files');
+    asked.clear();
+    server = await HttpServer.bind('127.0.0.1', 0);
+    server.listen((request) async {
+      final text = await utf8.decodeStream(request);
+      asked.add((path: request.uri.toString(), key: request.headers.value('x-goog-api-key'),
+        body: text.isEmpty ? null : jsonDecode(text) as Map<String, dynamic>));
+      final (status, body) = answer(asked.length, request.uri.path);
+      request.response.statusCode = status;
+      request.response.write(body is String ? body : jsonEncode(body));
+      await request.response.close();
+    });
+    gemini = Gemini('chave-de-teste', address: 'http://127.0.0.1:${server.port}', breath: const Duration(milliseconds: 5));
+  });
+  tearDown(() async {
+    gemini.close();
+    await server.close(force: true);
+    await folder.delete(recursive: true);
+  });
+
+  test('guarda a chave e as escolhas fora da cópia de segurança', () async {
+    expect((await GeminiSettings.load()).hasKey, isFalse);
+    await GeminiSettings(key: GeminiSettings.cleanKey(' "abc\n123" ')).save();
+    var saved = await GeminiSettings.load();
+    expect((saved.key, saved.sound, saved.pictures), ('abc123', null, null));
+    await saved.copyWith(sound: true, pictures: false).save();
+    saved = await GeminiSettings.load();
+    expect((saved.key, saved.sound, saved.pictures), ('abc123', true, false));
+    expect(File('${folder.path}/no_backup/gemini.json').existsSync(), isTrue);
+  });
+
+  test('manda a chave só no cabeçalho e não a mostra no erro', () async {
+    answer = (_, __) => (400, {'error': {'status': 'INVALID_ARGUMENT', 'details': [{'reason': 'API_KEY_INVALID'}]}});
+    await expectLater(gemini.check(), throwsA(isA<GeminiProblem>()
+      .having((problem) => problem.message, 'aviso', allOf(contains('não aceitou a chave'), isNot(contains('chave-de-teste'))))));
+    expect((asked.single.key, asked.single.path), ('chave-de-teste', '/models?pageSize=1'));
+  });
+
+  test('escreve palavra por palavra, com as repetições', () async {
+    answer = (_, __) => (200, parts([{'text': 'Eu fui. Eu fui lá!', 'audioTranscription': {'words': [
+      {'word': 'Eu', 'endOffset': '0.200s'},
+      {'word': 'fui', 'startOffset': '0.200s', 'endOffset': '0.500s'},
+      {'word': 'Eu', 'startOffset': '2s', 'endOffset': '2.150s'},
+      {'word': 'fui', 'startOffset': '2.150s', 'endOffset': '2.400s'},
+      {'word': 'lá', 'startOffset': '2.400s', 'endOffset': '2.700s'},
+    ]}}]));
+    final cues = await gemini.transcribe(Uint8List.fromList([1, 2, 3]), 'audio/flac');
+    expect(cues.map((cue) => cue.text), ['Eu fui.', 'Eu fui lá!']);
+    expect((cues.first.start, cues.last.start, cues.last.end),
+      (Duration.zero, const Duration(seconds: 2), const Duration(milliseconds: 2700)));
+    final body = asked.single.body!;
+    expect((body['generationConfig'] as Map)['audioTranscriptionConfig'],
+      {'languageCodes': ['pt-BR'], 'wordTimestamp': true, 'mode': 'VERBATIM'});
+    expect(jsonEncode(body), contains('"mimeType":"audio/flac","data":"AQID"'));
+  });
+
+  test('passa para o outro modelo quando um não existe, e espera quando está ocupado', () async {
+    answer = (count, _) => count == 1 ? (404, 'não existe') : count == 2 ? (503, 'ocupado') : (200, parts([]));
+    expect(await gemini.transcribe(Uint8List(1), 'audio/wav'), isEmpty);
+    expect([for (final one in asked) one.path.split('/').last.split(':').first],
+      ['gemini-transcribe-1', 'gemini-3.5-transcribe', 'gemini-3.5-transcribe']);
+  });
+
+  test('para de insistir no limite de uso', () async {
+    answer = (_, __) => (429, 'limite');
+    await expectLater(gemini.check(), throwsA(isA<GeminiProblem>().having((p) => p.message, 'aviso', contains('limite'))));
+    expect(asked, hasLength(3));
+  });
+
+  test('sem a hora das palavras não serve para cortar', () async {
+    answer = (_, __) => (200, parts([{'text': 'Eu fui lá.'}]));
+    await expectLater(gemini.transcribe(Uint8List(1), 'audio/wav'), throwsA(isA<GeminiProblem>()));
+  });
+
+  test('acha o assunto das fotos e ignora o que veio errado', () async {
+    answer = (_, __) => (200, parts([{'text': jsonEncode([
+      {'foto': 1, 'box_2d': [100, 200, 300, 600]},
+      {'foto': 2, 'box_2d': [500, 500, 400, 600]},
+      {'foto': 99, 'box_2d': [0, 0, 10, 10]},
+    ])}]));
+    final found = await gemini.look([for (var i = 0; i < 21; i++) Uint8List(1)]);
+    expect(asked, hasLength(2), reason: '20 fotos por pedido');
+    expect(found, hasLength(21));
+    expect(found[0], (x: .4, y: .2));
+    expect(found[1], isNull);
+    expect(found[20], (x: .4, y: .2));
+  });
+
+  test('uma resposta que não é o combinado vira aviso, não erro', () async {
+    answer = (_, __) => (200, parts([{'text': 'não sei'}]));
+    await expectLater(gemini.look([Uint8List(1)]), throwsA(isA<GeminiProblem>()));
+    answer = (_, __) => (200, 'isto não é json');
+    await expectLater(gemini.check(), throwsA(isA<GeminiProblem>()));
+  });
+
+  test('fechar para um pedido no meio', () async {
+    answer = (_, __) => (503, 'ocupado');
+    final slow = Gemini('x', address: gemini.address, breath: const Duration(milliseconds: 200));
+    final asking = expectLater(slow.check(), throwsA(isA<GeminiProblem>()));
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    slow.close();
+    await asking;
+    expect(asked, hasLength(1));
+  });
+
+  test('legenda curta, quebrada na pausa e no ponto', () {
+    CaptionWord word(int start, String text) => CaptionWord(
+      start: Duration(milliseconds: start), end: Duration(milliseconds: start + 200), text: text);
+    expect(cuesFromWords([word(0, 'Um'), word(200, 'dois.'), word(400, 'Três'), word(1300, 'quatro')]).map((cue) => cue.text),
+      ['Um dois.', 'Três', 'quatro']);
+    final long = cuesFromWords([for (var i = 0; i < 20; i++) word(i * 200, 'palavra')]);
+    expect(long.every((cue) => cue.text.length <= 42), isTrue);
+  });
+
+  test('o som vira um WAV que se lê de volta', () {
+    final bytes = wavBytes(Float32List.fromList([0, 1, -1, 2]));
+    expect(bytes.length, 52);
+    expect(String.fromCharCodes(bytes.sublist(0, 4)), 'RIFF');
+    final data = ByteData.sublistView(bytes);
+    expect([for (var i = 0; i < 4; i++) data.getInt16(44 + i * 2, Endian.little)], [0, 32767, -32767, 32767]);
+  });
+}

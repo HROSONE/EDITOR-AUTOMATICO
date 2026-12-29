@@ -11,6 +11,7 @@ import 'package:whisper_cpp_flutter_plus/whisper_cpp_flutter_plus.dart';
 import 'caption_words.dart';
 import 'device_bridge.dart';
 import 'edit_timeline.dart';
+import 'gemini.dart';
 import 'listening.dart';
 import 'retakes.dart';
 import 'speech_refiner.dart';
@@ -33,6 +34,11 @@ String formatFilterSeconds(Duration duration) =>
 /// há fala e transcrever.
 class SpeechEngine {
   WhisperTask? _task;
+  Gemini? _gemini;
+
+  /// O que a pessoa deve saber sobre a última escuta, como a chave dela não ter
+  /// funcionado. Nulo quando tudo correu como ela pediu.
+  String? notice;
   bool _cancelled = false;
   bool get cancelled => _cancelled;
 
@@ -43,6 +49,7 @@ class SpeechEngine {
   void cancel({bool sound = true}) {
     _cancelled = true;
     _task?.cancel();
+    _gemini?.close();
     if (sound) FFmpegKit.cancel();
   }
 
@@ -126,6 +133,7 @@ class SpeechEngine {
   /// rascunho.
   Future<Recognition> findRepeats(File wav, List<TimeRange> speech, Directory folder, TranscriptionModel chosen,
     StageCallback onStage, ProgressCallback onProgress) async {
+    if (await _askGemini(wav, speech, folder, onStage, onProgress) case final heard?) return heard;
     var model = TranscriptionModel.leve;
     if (chosen != model) {
       try {
@@ -136,14 +144,71 @@ class SpeechEngine {
         model = chosen;
       }
     }
-    return recognize(wav, speech, folder, model, onStage, onProgress, draft: model != chosen,
+    return _recognize(wav, speech, folder, model, onStage, onProgress, draft: model != chosen,
       careful: model != chosen && await _hasModel(chosen) ? chosen : null);
   }
 
   /// Transcreve [wav] em português. As frases faladas de novo dentro de [speech]
   /// saem separadas do resto do texto. Se elas já são [known], só o resto é ouvido.
-  /// O modelo [careful] tira a dúvida onde [model] pode ter entendido mal.
   Future<Recognition> recognize(File wav, List<TimeRange> speech, Directory folder, TranscriptionModel model,
+    StageCallback onStage, ProgressCallback onProgress, {List<Retake>? known}) async =>
+      await _askGemini(wav, speech, folder, onStage, onProgress, known: known) ??
+      await _recognize(wav, speech, folder, model, onStage, onProgress, known: known);
+
+  /// O mesmo pelo Gemini, ou nulo se a pessoa não usa ou se ele não pôde ajudar.
+  /// Aí o celular escuta sozinho, como sempre.
+  Future<Recognition?> _askGemini(File wav, List<TimeRange> speech, Directory folder, StageCallback onStage,
+    ProgressCallback onProgress, {List<Retake>? known}) async {
+    notice = null;
+    final settings = await GeminiSettings.load();
+    if (!settings.hasKey || settings.sound != true) return null;
+    final gemini = _gemini = Gemini(settings.key);
+    try {
+      onStage('Preparando a fala para o Gemini…');
+      onProgress(0);
+      final samples = await WhisperAudio.readWav(wav);
+      final restarts = known != null ? const <Restart>[] : await _findRestarts(samples, speech);
+      if (_cancelled) throw StateError('Processamento cancelado.');
+      final heard = await hear(samples, speech, restarts, known: known, longest: _geminiListens, onProgress: onProgress,
+        onPart: (part, parts) => onStage('O Gemini está escutando a fala${parts > 1 ? ', parte $part de $parts' : ''}…'),
+        listen: (sound, _) async {
+          final (bytes, type) = await _packSound(sound, folder);
+          if (_cancelled) throw StateError('Processamento cancelado.');
+          return gemini.transcribe(bytes, type);
+        });
+      if (heard.cues.isEmpty && heard.retakes.isEmpty) throw const GeminiProblem('O Gemini não entendeu nenhuma palavra.');
+      return Recognition(modelPath: 'gemini', measuredWords: true, cues: heard.cues, retakes: heard.retakes);
+    } on GeminiProblem catch (problem) {
+      if (_cancelled) throw StateError('Processamento cancelado.');
+      notice = '${problem.message} Escutei só com o celular.';
+      return null;
+    } finally {
+      gemini.close();
+      _gemini = null;
+    }
+  }
+
+  // Cabe folgado num pedido, e uma gravação de dez minutos vai em três ou quatro.
+  static const _geminiListens = Duration(minutes: 4);
+
+  /// O som encolhido sem perder nada, para gastar menos internet.
+  Future<(Uint8List, String)> _packSound(Float32List sound, Directory folder) async {
+    final wav = File('${folder.path}/para_o_gemini.wav'), flac = File('${folder.path}/para_o_gemini.flac');
+    try {
+      await wav.writeAsBytes(wavBytes(sound), flush: true);
+      final session = await FFmpegKit.execute(
+        '-y -i ${quoteArgument(wav.path)} -c:a flac ${quoteArgument(flac.path)}');
+      return ReturnCode.isSuccess(await session.getReturnCode()) && await flac.exists()
+          ? (await flac.readAsBytes(), 'audio/flac') : (await wav.readAsBytes(), 'audio/wav');
+    } finally {
+      for (final file in [wav, flac]) {
+        if (await file.exists()) await file.delete();
+      }
+    }
+  }
+
+  /// O modelo [careful] tira a dúvida onde [model] pode ter entendido mal.
+  Future<Recognition> _recognize(File wav, List<TimeRange> speech, Directory folder, TranscriptionModel model,
     StageCallback onStage, ProgressCallback onProgress, {List<Retake>? known, bool draft = false,
     TranscriptionModel? careful}) async {
     // A hora fina das palavras usa uma parte do motor que, em casos raros, fecha
@@ -295,6 +360,32 @@ class SpeechEngine {
     if (installed == null) throw StateError('O modelo não foi instalado corretamente. Tente de novo.');
     return installed;
   }
+}
+
+/// O som mono de 16 kHz num arquivo WAV comum.
+Uint8List wavBytes(Float32List samples) {
+  final data = ByteData(44 + samples.length * 2);
+  void text(int at, String value) {
+    for (var i = 0; i < value.length; i++) {
+      data.setUint8(at + i, value.codeUnitAt(i));
+    }
+  }
+  text(0, 'RIFF');
+  data.setUint32(4, 36 + samples.length * 2, Endian.little);
+  text(8, 'WAVEfmt ');
+  data.setUint32(16, 16, Endian.little);
+  data.setUint16(20, 1, Endian.little);
+  data.setUint16(22, 1, Endian.little);
+  data.setUint32(24, 16000, Endian.little);
+  data.setUint32(28, 32000, Endian.little);
+  data.setUint16(32, 2, Endian.little);
+  data.setUint16(34, 16, Endian.little);
+  text(36, 'data');
+  data.setUint32(40, samples.length * 2, Endian.little);
+  for (var i = 0; i < samples.length; i++) {
+    data.setInt16(44 + i * 2, (samples[i] * 32767).round().clamp(-32768, 32767), Endian.little);
+  }
+  return data.buffer.asUint8List();
 }
 
 /// O que dizer enquanto escuta. Todas as partes demoram parecido, então o tempo

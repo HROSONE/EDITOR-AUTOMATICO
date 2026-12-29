@@ -34,6 +34,8 @@ RecognizedCue _cue(int start, int end, String text) => RecognizedCue(start: ms(s
 
 /// Escuta só quando o teste manda.
 class _SlowEars implements StudioEars {
+  @override
+  String? notice;
   final asked = <({bool repeatsOnly, List<Retake>? known})>[];
   Completer<void> gate = Completer();
   int stopped = 0;

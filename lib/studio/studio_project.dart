@@ -6,6 +6,7 @@ import '../services/caption_words.dart';
 import '../services/edit_timeline.dart';
 import '../services/narration_service.dart';
 import 'keep_ranges.dart';
+import 'motion.dart';
 
 enum MediaKind { video, photo, sound }
 
@@ -83,17 +84,34 @@ abstract class StudioItem {
 
 /// Um vídeo ou uma foto da faixa principal. Eles ficam em fila, um depois do outro.
 class MainClip extends StudioItem {
-  const MainClip({required super.id, required super.media, required super.keep, super.volume = 1, this.fill = false});
+  const MainClip({required super.id, required super.media, required super.keep, super.volume = 1, this.fill = false,
+    this.moves = const [], this.points = const [], this.join});
 
   factory MainClip.fromJson(Map<String, dynamic> json) => MainClip(
     id: json['id'] as String, media: json['media'] as String, keep: _ranges(json['keep']),
-    volume: (json['volume'] as num).toDouble(), fill: json['fill'] == true);
+    volume: (json['volume'] as num).toDouble(), fill: json['fill'] == true,
+    moves: [for (final item in json['moves'] as List? ?? const []) ClipMove.fromJson(Map<String, dynamic>.from(item as Map))],
+    points: [for (final item in json['points'] as List? ?? const []) Keyframe.fromJson(Map<String, dynamic>.from(item as Map))],
+    join: JoinKind.fromName(json['join']));
 
   /// Verdadeiro para encher a tela, mesmo cortando as beiradas.
   final bool fill;
 
-  MainClip copyWith({String? id, List<TimeRange>? keep, double? volume, bool? fill}) => MainClip(
-    id: id ?? this.id, media: media, keep: keep ?? this.keep, volume: volume ?? this.volume, fill: fill ?? this.fill);
+  /// Os movimentos prontos, como o zoom e o giro.
+  final List<ClipMove> moves;
+
+  /// Os pontos marcados à mão.
+  final List<Keyframe> points;
+
+  /// A transição para o vídeo seguinte.
+  final JoinKind? join;
+
+  MainClip copyWith({String? id, List<TimeRange>? keep, double? volume, bool? fill, List<ClipMove>? moves,
+    List<Keyframe>? points}) => MainClip(
+      id: id ?? this.id, media: media, keep: keep ?? this.keep, volume: volume ?? this.volume, fill: fill ?? this.fill,
+      moves: moves ?? this.moves, points: points ?? this.points, join: join);
+  MainClip withJoin(JoinKind? join) => MainClip(id: id, media: media, keep: keep, volume: volume, fill: fill,
+    moves: moves, points: points, join: join);
   @override
   MainClip withKeep(List<TimeRange> keep) => copyWith(keep: keep);
   @override
@@ -101,7 +119,12 @@ class MainClip extends StudioItem {
   @override
   MainClip withId(String id) => copyWith(id: id);
   @override
-  Map<String, Object?> toJson() => {...super.toJson(), 'fill': fill};
+  Map<String, Object?> toJson() => {
+    ...super.toJson(), 'fill': fill,
+    if (moves.isNotEmpty) 'moves': [for (final move in moves) move.toJson()],
+    if (points.isNotEmpty) 'points': [for (final point in points) point.toJson()],
+    if (join != null) 'join': join!.name,
+  };
 }
 
 /// Algo que começa numa hora escolhida: um som ou uma camada.

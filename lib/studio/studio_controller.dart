@@ -11,13 +11,19 @@ import '../services/caption_look.dart';
 import '../services/caption_words.dart';
 import '../services/device_bridge.dart';
 import '../services/edit_timeline.dart';
+import '../services/gemini.dart' show GeminiProblem;
 import '../services/narration_service.dart';
 import '../services/speech_engine.dart';
 import '../services/transcription_models.dart';
+import 'assembly.dart';
+import 'auto_motion.dart';
 import 'effect_list.dart';
+import 'effect_pack.dart';
 import 'keep_ranges.dart';
 import 'media_tools.dart';
+import 'motion.dart';
 import 'studio_ears.dart';
+import 'studio_eyes.dart';
 import 'studio_files.dart';
 import 'studio_player.dart';
 import 'studio_project.dart';
@@ -28,12 +34,13 @@ typedef StudioJob = ({String title, String stage, double? progress});
 
 /// As edições do projeto aberto: guarda, desfaz e refaz.
 class StudioController extends ChangeNotifier {
-  StudioController(this.files, TickerProvider ticker, {StudioEars? ears})
-    : player = StudioPlayer(files, ticker), ears = ears ?? PhoneEars(files);
+  StudioController(this.files, TickerProvider ticker, {StudioEars? ears, StudioEyes? eyes})
+    : player = StudioPlayer(files, ticker), ears = ears ?? PhoneEars(files), eyes = eyes ?? GeminiEyes();
 
   final StudioFiles files;
   final StudioPlayer player;
   final StudioEars ears;
+  final StudioEyes eyes;
 
   static const _photoTime = Duration(seconds: 3);
   static const longestPhoto = Duration(minutes: 5);
@@ -327,8 +334,10 @@ class StudioController extends ChangeNotifier {
     final halves = splitKeep(item.keep, position - start);
     if (halves == null) return false;
     final second = item.withKeep(halves.$2).withId(_newId());
+    final first = item.withKeep(halves.$1);
     edit(_project.replacing(id, [
-      item.withKeep(halves.$1),
+      // A transição continua na ponta, que ficou com a segunda metade.
+      first is MainClip ? first.withJoin(null) : first,
       if (second is FloatingItem) second.withStart(start + keptDuration(halves.$1)) else second]));
     select(second.id);
     return true;
@@ -338,11 +347,138 @@ class StudioController extends ChangeNotifier {
     final item = _project.find(id);
     if (item == null) return;
     final copy = item.withId(_newId());
-    edit(_project.replacing(id, [item, if (copy is FloatingItem) copy.withStart(copy.end) else copy]));
+    edit(_project.replacing(id, [item is MainClip ? item.withJoin(null) : item, if (copy is FloatingItem) copy.withStart(copy.end) else copy]));
     select(copy.id);
   }
 
   void change(StudioItem item) => edit(_project.replacing(item.id, [item]));
+
+  // ---- Movimento da imagem
+
+  List<ClipMotion> _motions = const [];
+  StudioProject? _motionsOf;
+
+  /// O movimento de cada item da faixa principal.
+  List<ClipMotion> get motions {
+    if (!identical(_motionsOf, _project)) {
+      _motionsOf = _project;
+      _motions = motionOf(_project);
+    }
+    return _motions;
+  }
+
+  ClipMotion? motionOfClip(String id) => motions.where((motion) => motion.clip.id == id).firstOrNull;
+
+  /// O item da faixa principal em que a prévia está. No fim do vídeo é o último.
+  ClipMotion? get motionHere {
+    if (_project.clips.isEmpty) return null;
+    final id = _project.clipAt(position)?.clip.id ??
+        (position == _project.clipsEnd ? _project.clips.last.id : null);
+    return id == null ? null : motionOfClip(id);
+  }
+
+  /// Quanto a prévia já andou dentro deste item.
+  Duration placeIn(MainClip clip) {
+    final motion = motionOfClip(clip.id);
+    if (motion == null) return Duration.zero;
+    final at = position - _project.startOf(clip);
+    return at.isNegative ? Duration.zero : at > motion.duration ? motion.duration : at;
+  }
+
+  /// O ponto marcado em que a prévia está parada, no vídeo tocado.
+  ({int index, Duration at, Pose pose})? get pointHere {
+    final item = selected;
+    final motion = motionHere;
+    if (item is! MainClip || motion == null || motion.clip.id != item.id) return null;
+    return motion.pointNear(placeIn(item));
+  }
+
+  /// Marca um ponto nesta hora do vídeo tocado, ou tira o que já está aqui.
+  /// Devolve se marcou, ou nulo se a prévia não está em cima do vídeo.
+  bool? togglePoint() {
+    final item = selected;
+    final motion = motionHere;
+    if (item is! MainClip || motion == null || motion.clip.id != item.id) return null;
+    unawaited(player.pause());
+    if (motion.pointNear(placeIn(item)) case final point?) {
+      change(item.copyWith(points: [...item.points]..removeAt(point.index)));
+      return false;
+    }
+    final at = placeIn(item);
+    change(item.copyWith(points: [...item.points, Keyframe(sourceAt(item.keep, at), motion.markedAt(at))]));
+    return true;
+  }
+
+  /// Muda a imagem enquanto os dedos mexem nela. Fora de um ponto, marca outro.
+  void pose(Pose pose) {
+    final before = grab();
+    final item = before.find(_selected);
+    if (item is! MainClip) return;
+    final motion = motionOf(before).firstWhere((motion) => motion.clip.id == item.id);
+    final at = placeIn(item);
+    final near = motion.pointNear(at);
+    final points = [...item.points];
+    if (near != null) {
+      points[near.index] = Keyframe(points[near.index].at, pose);
+    } else {
+      points.add(Keyframe(sourceAt(item.keep, at), pose));
+    }
+    drag(before.replacing(item.id, [item.copyWith(points: points)]));
+  }
+
+  /// O movimento pronto em que a prévia está.
+  ({ClipMove move, Duration from, Duration to})? get moveHere {
+    final motion = motionHere;
+    if (motion == null) return null;
+    final at = placeIn(motion.clip);
+    return motion.moves.where((move) => at >= move.from && (at < move.to || at == motion.duration)).firstOrNull;
+  }
+
+  /// Troca o movimento desta hora, põe um novo ou, com nulo, tira.
+  void setMove(MoveKind? kind) {
+    final motion = motionHere;
+    if (motion == null) return;
+    final clip = motion.clip;
+    final here = moveHere;
+    if (here != null) {
+      return change(clip.copyWith(moves: [
+        for (final move in clip.moves)
+          if (!identical(move, here.move)) move else if (kind != null) move.copyWith(kind: kind),
+      ]));
+    }
+    if (kind == null) return;
+    final span = freeSpan(motion, placeIn(clip));
+    change(clip.copyWith(moves: [...clip.moves,
+      ClipMove(kind: kind, span: TimeRange(sourceAt(clip.keep, span.start), sourceBefore(clip.keep, span.end)))]));
+  }
+
+  bool get hasMoves => _project.clips.any((clip) => clip.moves.isNotEmpty);
+
+  /// Espalha os movimentos pelo vídeo inteiro, na hora da fala.
+  void moveAll() => edit(withAutoMoves(_project));
+  void clearMoves() => edit(_project.withClips([for (final clip in _project.clips) clip.copyWith(moves: const [])]));
+
+  /// A emenda mais perto da prévia: o índice do vídeo que vem antes dela.
+  int? get joinHere {
+    final placed = _project.placedClips;
+    int? best;
+    var gap = const Duration(days: 1);
+    for (var i = 0; i + 1 < placed.length; i++) {
+      final away = (placed[i + 1].start - position).abs();
+      if (away < gap) {
+        gap = away;
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  void setJoin(int index, JoinKind? kind) => edit(_project.withClips([
+    for (final (i, clip) in _project.clips.indexed) i == index ? clip.withJoin(kind) : clip]));
+
+  /// Uma transição diferente em cada emenda.
+  void joinAll() => edit(withAutoJoins(_project));
+  void clearJoins() => edit(_project.withClips([for (final clip in _project.clips) clip.withJoin(null)]));
 
   /// Leva um item da faixa principal para outro lugar da fila.
   void moveClip(String id, int to) {
@@ -505,11 +641,15 @@ class StudioController extends ChangeNotifier {
     edit(_applying(_project, {media: old.withRetake(index, removed: removed)}, (item) => cut.contains(item.id)));
   }
 
+  /// O que a pessoa deve saber sobre a última escuta.
+  String? _notice;
+
   /// Escuta os arquivos que ainda precisam, sem mexer no projeto. O que volta
   /// junta o que foi ouvido ao que o projeto for naquela hora, porque a pessoa
   /// pode ter editado enquanto isso.
   Future<Map<String, Narration> Function()> _hearAll(Iterable<String> medias, StageCallback stage,
     ProgressCallback progress, {required bool repeatsOnly}) async {
+    _notice = null;
     final base = <String, Narration>{};
     final words = <String, Recognition>{};
     final all = medias.toList();
@@ -521,6 +661,7 @@ class StudioController extends ChangeNotifier {
       if (_gone || _back.canceled) throw const CanceledWork();
       if (heard.speech.isEmpty || heard.retakes != null && (repeatsOnly || !heard.draft)) continue;
       words[id] = await ears.write(media, heard, model, (text) => stage('$part$text'), progress, repeatsOnly: repeatsOnly);
+      _notice ??= ears.notice;
       if (_gone || _back.canceled) throw const CanceledWork();
     }
     return () => {
@@ -556,18 +697,18 @@ class StudioController extends ChangeNotifier {
       // Um pedaço que nasceu de uma divisão enquanto isso também entra.
       edit(_applying(_project, heard, (item) => medias.contains(item.media) && !others.contains(item.id)));
     });
-    return done ?? switch (found) {
+    return done ?? [switch (found) {
       0 => 'Não achei nenhuma frase repetida.',
       1 => 'Tirei 1 frase repetida.',
       _ => 'Tirei $found frases repetidas.',
-    };
+    }, if (_notice case final notice?) notice].join(' ');
   }
 
   /// Cria a legenda de quem fala no vídeo, enquanto a pessoa continua editando.
   Future<String?> makeCaptions() async {
     final medias = {for (final item in _project.speakers) item.media};
     if (medias.isEmpty) return 'Coloque um vídeo com fala ou uma narração primeiro.';
-    return _work('Escrevendo a legenda', back: true, (stage, progress) async {
+    final problem = await _work('Escrevendo a legenda', back: true, (stage, progress) async {
       final merge = await _hearAll(medias, stage, progress, repeatsOnly: false);
       await _free();
       final before = _project.heard, heard = merge();
@@ -582,6 +723,117 @@ class StudioController extends ChangeNotifier {
       };
       edit(_applying(_project, plans, (item) => cut.contains(item.id)).copyWith(captions: true));
     });
+    return problem ?? _notice;
+  }
+
+  bool _assembling = false;
+
+  /// Monta o vídeo com o que a pessoa marcou. Enquanto escuta a fala, ela continua
+  /// editando; o resto é rápido e entra tudo como uma edição só, para um toque em
+  /// desfazer trazer o vídeo de antes. Devolve o que dizer a ela.
+  Future<String> assemble(Set<AssemblyStep> steps, EffectPack effects) async {
+    if (_project.clips.isEmpty) return 'Coloque um vídeo ou uma foto primeiro.';
+    if (steps.isEmpty) return 'Marque pelo menos uma coisa para o app fazer.';
+    if (_assembling) return 'Espere terminar o que está em andamento.';
+    _assembling = true;
+    _notice = null;
+    final notes = <String>[];
+    try {
+      final problem = await _work('Montando o vídeo', back: true, (stage, progress) async {
+        final speakers = {for (final item in _project.speakers) item.media};
+        final listens = steps.contains(AssemblyStep.captions) || steps.contains(AssemblyStep.retakes);
+        Map<String, Narration> Function() merge = () => const {};
+        if (listens) {
+          merge = await _hearAll(speakers, stage, progress, repeatsOnly: !steps.contains(AssemblyStep.captions));
+        } else {
+          for (final media in speakers) {
+            await _speechOf(_project.media[media]!, stage, progress);
+          }
+        }
+        await _free();
+        final done = await _work('Montando o vídeo',
+          (stage, progress) => _assemble(steps, effects, speakers, merge(), notes, stage, progress));
+        if (_front.canceled) throw const CanceledWork();
+        if (done != null) throw StateError(done);
+      });
+      if (problem != null) return problem;
+    } finally {
+      _assembling = false;
+    }
+    return ['Montei o vídeo. Confira e mude o que quiser.', ...notes].join(' ');
+  }
+
+  Future<void> _assemble(Set<AssemblyStep> steps, EffectPack effects, Set<String> speakers, Map<String, Narration> heard,
+    List<String> notes, StageCallback stage, ProgressCallback progress) async {
+    void check() {
+      if (_gone || _front.canceled) throw const CanceledWork();
+    }
+    stage('Cortando a fala…');
+    final again = steps.contains(AssemblyStep.retakes);
+    final plans = {
+      for (final media in speakers)
+        if (heard[media] ?? _project.heard[media] case final plan?)
+          // Sem pedir para tirar as repetidas, vale o que ela já tinha escolhido.
+          media: (again || _project.heard[media]?.retakes == null ? plan.withAllRetakes(removed: again) : plan).withPace(pace),
+    };
+    var next = _applying(_project, plans, (item) => steps.contains(AssemblyStep.pauses) && speakers.contains(item.media));
+    if (speakers.isNotEmpty && plans.values.every((item) => item.speech.isEmpty) &&
+        steps.any((step) => step.index <= AssemblyStep.captions.index)) {
+      notes.add('Não achei fala, então ficou sem corte e sem legenda.');
+    } else if (steps.contains(AssemblyStep.captions) && plans.values.any((item) => item.cues.isNotEmpty)) {
+      next = next.copyWith(captions: true);
+    }
+    if (_notice case final notice?) notes.add(notice);
+
+    if (steps.contains(AssemblyStep.moves)) next = withAutoMoves(next);
+    if (steps.contains(AssemblyStep.moves) && steps.contains(AssemblyStep.eyes) && await eyes.open) {
+      check();
+      final glimpses = glimpsesOf(next);
+      final photos = <Uint8List>[];
+      try {
+        for (final (index, glimpse) in glimpses.indexed) {
+          stage('Tirando fotos do vídeo…');
+          progress(index / glimpses.length);
+          photos.add(await files.glimpse(glimpse.media, glimpse.at));
+          check();
+        }
+        stage('O Gemini está olhando o vídeo…');
+        next = withFocus(next, glimpses, await eyes.look(photos));
+      } on CanceledWork {
+        rethrow;
+      } on GeminiProblem catch (problem) {
+        check();
+        notes.add('${problem.message} O zoom ficou no meio.');
+      } on Object {
+        check();
+        notes.add('Não consegui tirar as fotos do vídeo. O zoom ficou no meio.');
+      }
+      check();
+    }
+    if (steps.contains(AssemblyStep.joins)) next = withAutoJoins(next);
+    if (steps.contains(AssemblyStep.effects)) {
+      stage('Colocando os efeitos sonoros…');
+      final sounds = planSounds(next);
+      if (sounds.isNotEmpty) await effects.prepare();
+      check();
+      if (sounds.isNotEmpty && !effects.ready) {
+        notes.add('${effects.problem ?? 'Não consegui baixar os sons.'} Ficou sem efeitos sonoros.');
+      } else {
+        final media = <String, StudioMedia>{};
+        final wanted = {for (final sound in sounds) sound.effect.id: sound.effect};
+        for (final (index, effect) in wanted.values.indexed) {
+          progress(index / wanted.length);
+          final name = '${effect.category}: ${effect.name}';
+          media[effect.id] = next.media.values
+              .where((media) => media.kind == MediaKind.sound && media.name == name).firstOrNull ??
+              await files.bring((await effects.take(effect)).path, name, soundOnly: true);
+          check();
+        }
+        next = withSounds(next, sounds, media);
+      }
+    }
+    check();
+    edit(next);
   }
 
   Future<void> setModel(TranscriptionModel value) async {
@@ -639,9 +891,11 @@ class StudioController extends ChangeNotifier {
 
   void cancelJob() {
     // Se há uma busca em andamento, quem escuta está com ela.
-    if (search == null) ears.cancel();
+    if (search == null || _assembling) ears.cancel();
+    eyes.cancel();
     files.tools.cancel();
     _stop(_front);
+    if (_assembling) _stop(_back);
   }
 
   void cancelSearch() {

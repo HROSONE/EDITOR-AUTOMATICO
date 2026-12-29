@@ -7,6 +7,7 @@ import '../services/caption_look.dart';
 import '../services/edit_timeline.dart';
 import '../widgets/caption_painter.dart';
 import 'keep_ranges.dart';
+import 'motion.dart';
 import 'studio_files.dart';
 import 'studio_project.dart';
 
@@ -15,15 +16,38 @@ typedef FrameRun = ({int from, int count});
 
 /// Um pedaço do vídeo pronto que sai de uma vez só do FFmpeg.
 class RenderPart {
-  const RenderPart({required this.from, required this.to, this.clip, this.start = Duration.zero});
+  const RenderPart({required this.from, required this.to, this.motion, this.start = Duration.zero, this.first = 0,
+    this.last = 0});
 
   /// Os quadros do vídeo pronto, com [to] de fora.
   final int from;
   final int to;
 
   /// Nulo quando não há imagem: fica preto.
-  final MainClip? clip;
+  final ClipMotion? motion;
+  MainClip? get clip => motion?.clip;
+
+  /// Quando o item começa, e os quadros dele inteiro, com [last] de fora.
   final Duration start;
+  final int first;
+  final int last;
+}
+
+/// Uma conta do FFmpeg que dá o valor certo em cada quadro. Procura pela metade,
+/// para uma lista grande não ficar lenta.
+String valueByFrame(List<num> values, [String Function(num value)? write]) {
+  final text = write ?? (value) => '$value';
+  final steps = <(int, String)>[];
+  for (final (index, value) in values.indexed) {
+    final now = text(value);
+    if (steps.isEmpty || steps.last.$2 != now) steps.add((index, now));
+  }
+  String half(int from, int to) {
+    if (to - from == 1) return steps[from].$2;
+    final middle = (from + to) ~/ 2;
+    return 'if(lt(n\\,${steps[middle].$1})\\,${half(from, middle)}\\,${half(middle, to)})';
+  }
+  return half(0, steps.length);
 }
 
 /// Monta o vídeo pronto. Cada item da faixa principal vira um arquivo com a conta
@@ -40,6 +64,11 @@ class StudioRender {
 
   /// Cortes demais num pedido só deixam o FFmpeg lento.
   static const _mostRuns = 40;
+
+  /// Com movimento, cada quadro tem a sua conta, então o pedido vai em pedaços.
+  static const _mostMoving = 300;
+
+  late final List<ClipMotion> _motions = motionOf(project);
 
   int frameAt(Duration time) => (time.inMicroseconds * rate.value / Duration.microsecondsPerSecond).round();
   int get totalFrames => max(1, frameAt(project.duration));
@@ -72,22 +101,94 @@ class StudioRender {
 
   List<RenderPart> get parts {
     final result = <RenderPart>[];
-    for (final placed in project.placedClips) {
+    for (final (index, placed) in project.placedClips.indexed) {
+      final motion = _motions[index];
       final from = frameAt(placed.start);
       final to = frameAt(placed.start + placed.clip.duration);
       if (to <= from) continue;
       final all = runs(placed.clip.keep, placed.start, from, to);
+      final ends = <int>[];
       var at = from;
       for (var i = 0; i < all.length; i += _mostRuns) {
-        final group = all.skip(i).take(_mostRuns).fold(0, (total, run) => total + run.count);
-        final end = i + _mostRuns >= all.length ? to : at + group;
-        result.add(RenderPart(from: at, to: end, clip: placed.clip, start: placed.start));
-        at = end;
+        at += all.skip(i).take(_mostRuns).fold(0, (total, run) => total + run.count);
+        final begin = ends.lastOrNull ?? from;
+        final end = i + _mostRuns >= all.length ? to : at;
+        if (motion.moving) {
+          final pieces = ((end - begin) / _mostMoving).ceil();
+          ends.addAll([for (var k = 1; k < pieces; k++) begin + (end - begin) * k ~/ pieces]);
+        }
+        ends.add(end);
+      }
+      // Uma transição sai inteira de uma vez, nunca dividida.
+      final join = _joinFrames(motion);
+      ends.removeWhere((end) => end != to && (end - from < join || to - end < join));
+      var begin = from;
+      for (final end in ends) {
+        result.add(RenderPart(from: begin, to: end, motion: motion, start: placed.start, first: from, last: to));
+        begin = end;
       }
     }
     final covered = result.isEmpty ? 0 : result.last.to;
     if (covered < totalFrames) result.add(RenderPart(from: covered, to: totalFrames));
     return result;
+  }
+
+  int _joinFrames(ClipMotion motion) => frameAt(motion.joinLength);
+
+  /// A imagem que se mexe: o tamanho e o lugar dela em cada quadro, por cima do
+  /// preto, e depois o giro.
+  List<String> _moving(RenderPart part, String opened, bool photo) {
+    final motion = part.motion!;
+    final width = canvas.width.toInt(), height = canvas.height.toInt();
+    final fps = rate.expression;
+    final aspect = project.mediaOf(motion.clip).aspect;
+    final wide = motion.clip.fill == aspect > canvas.aspectRatio;
+    final fitted = wide ? Size(canvas.height * aspect, canvas.height) : Size(canvas.width, canvas.width / aspect);
+    final poses = [
+      for (var frame = part.from; frame < part.to; frame++)
+        motion.poseAt(Duration(microseconds: (frame * Duration.microsecondsPerSecond / rate.value).round()) - part.start),
+    ];
+    // O giro precisa de imagem além das beiradas da tela.
+    var across = 1.0, down = 1.0;
+    for (final pose in poses) {
+      final c = cos(pose.turn).abs(), s = sin(pose.turn).abs();
+      across = max(across, c + s * height / width);
+      down = max(down, c + s * width / height);
+    }
+    final turns = poses.any((pose) => pose.turn.abs() > 1e-4);
+    final floorWidth = (width * across / 2).ceil() * 2, floorHeight = (height * down / 2).ceil() * 2;
+    final widths = <int>[], heights = <int>[], lefts = <int>[], tops = <int>[];
+    for (final pose in poses) {
+      final w = max(2, (fitted.width * pose.zoom).round()), h = max(2, (fitted.height * pose.zoom).round());
+      final c = cos(pose.turn), s = sin(pose.turn);
+      widths.add(w);
+      heights.add(h);
+      lefts.add((floorWidth / 2 + (pose.x * c + pose.y * s) * width - w / 2).round());
+      tops.add((floorHeight / 2 + (pose.y * c - pose.x * s) * width - h / 2).round());
+    }
+    final angle = valueByFrame([for (final pose in poses) pose.turn], (turn) => turn.toStringAsFixed(5));
+    return [
+      '$opened,${photo ? 'tpad=stop=-1:stop_mode=clone,setpts=N/($fps*TB),' : ''}setsar=1,'
+          "scale=w='${valueByFrame(widths)}':h='${valueByFrame(heights)}':flags=bicubic:eval=frame:"
+          '${photo ? '' : 'in_color_matrix=bt709:'}out_color_matrix=bt709,format=yuv444p,settb=AVTB,setpts=N/($fps*TB)[moved]',
+      'color=black:s=${floorWidth}x$floorHeight:r=$fps,format=yuv444p,setparams=colorspace=bt709,'
+          'settb=AVTB,setpts=N/($fps*TB)[floor]',
+      "[floor][moved]overlay=x='${valueByFrame(lefts)}':y='${valueByFrame(tops)}':eval=frame:format=yuv444:"
+          'eof_action=repeat,format=yuv420p'
+          "${turns ? ",rotate=a='$angle':ow=$width:oh=$height:c=black" : ''}",
+    ];
+  }
+
+  /// O clarão ou o escuro de uma transição, no começo e no fim do item.
+  String _light(RenderPart part) {
+    final motion = part.motion!;
+    final frames = _joinFrames(motion);
+    String fade(JoinKind? join, String way, int start) => join == null || join.light == 0 || frames < 1 ? ''
+        : ',fade=t=$way:s=$start:n=$frames:c=${join.light > 0 ? 'white' : 'black'}';
+    return [
+      if (part.from == part.first) fade(motion.before, 'in', 0),
+      if (part.to == part.last) fade(motion.after, 'out', part.to - part.from - frames),
+    ].join();
   }
 
   /// O pedido ao FFmpeg para um pedaço.
@@ -123,9 +224,14 @@ class StudioRender {
       final shape = clip.fill
           ? 'force_original_aspect_ratio=increase,crop=$width:$height'
           : 'force_original_aspect_ratio=decrease:force_divisible_by=2,pad=$width:$height:(ow-iw)/2:(oh-ih)/2:black';
-      graph.add('${open(clip, part.start, part.from, part.to, 0)},'
-          'scale=$width:$height:flags=bicubic${photo ? ':out_color_matrix=bt709' : ''}:$shape,setsar=1,'
-          'format=yuv420p,tpad=stop=-1:stop_mode=clone[base]');
+      final opened = open(clip, part.start, part.from, part.to, 0);
+      if (part.motion!.moving) {
+        graph.addAll(_moving(part, opened, photo));
+      } else {
+        graph.add('$opened,scale=$width:$height:flags=bicubic${photo ? ':out_color_matrix=bt709' : ''}:$shape,setsar=1,'
+            'format=yuv420p,tpad=stop=-1:stop_mode=clone');
+      }
+      graph.last += '${_light(part)}[base]';
     } else {
       inputs.addAll(['-f', 'lavfi', '-i', 'color=black:s=${width}x$height:r=$fps']);
       count++;

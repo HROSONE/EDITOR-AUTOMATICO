@@ -17,6 +17,9 @@ abstract class StudioEars {
   /// repetidas, que é bem mais rápido, e o texto fica de rascunho.
   Future<Recognition> write(StudioMedia media, Narration heard, TranscriptionModel model, StageCallback onStage,
     ProgressCallback onProgress, {required bool repeatsOnly});
+
+  /// O que a pessoa deve saber sobre a última escuta.
+  String? get notice;
   void cancel();
 }
 
@@ -26,6 +29,9 @@ class PhoneEars implements StudioEars {
   final _engine = SpeechEngine();
   // Separado do resto do editor: parar de ouvir não para um vídeo sendo montado.
   final _tools = PhoneMediaTools();
+
+  @override
+  String? get notice => _engine.notice;
 
   @override
   void cancel() {

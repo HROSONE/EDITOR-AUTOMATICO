@@ -2,7 +2,7 @@
 
 Aplicativo Flutter Android-first para editar vídeos e narrações com processamento local.
 
-## Estado atual — versão 0.12.0
+## Estado atual — versão 0.13.0
 
 - Tela inicial com “Criar vídeo” e “Só áudio”, e os projetos em quadradinhos com capa e duração (`pages/home_page.dart`, `project_covers.dart`). Projetos de versões anteriores abrem nas telas antigas, sem mudança.
 - Editor com linha do tempo (`lib/studio/`): vários vídeos e fotos em fila, narração e música embaixo, vídeos e imagens por cima, dividir, aparar pela borda, trocar de lugar, volume, formato da tela, desfazer e refazer. Tudo fica em `studio.json`, e nada mexe nos arquivos originais.
@@ -30,6 +30,9 @@ Aplicativo Flutter Android-first para editar vídeos e narrações com processam
 - “Compartilhar app”, na tela inicial, manda o link do instalador ou o próprio arquivo, sempre da versão mais nova.
 - Download sob demanda do modelo Whisper Grande (large-v3-turbo, 574 MB) ou Leve (small, 190 MB); depois do download, a inferência funciona offline.
 - As frases faladas de novo são procuradas sempre pelo modelo Leve, que acha as mesmas e escuta bem mais rápido. O texto da legenda continua sendo do modelo escolhido. No editor, a escuta anda em segundo plano, e dá para continuar editando.
+- “Montar ou cortar”, na tesoura do editor: “Apenas cortes” tira as pausas, e “Montar tudo” faz o que estiver marcado numa lista (cortes, frases repetidas, legenda, zoom e giro, transições, efeitos sonoros). Tudo entra como uma edição só, que um toque em desfazer tira.
+- Zoom, giro e deslize que mudam na hora da fala, sem repetir o mesmo em seguida; transições entre os vídeos; e keyframe, que aparece ao tocar num vídeo.
+- Em Ajustes, cada pessoa pode pôr a própria chave do Gemini, do Google. Com ela, o Gemini escuta a fala no lugar do Whisper e olha fotos do vídeo para dizer onde dar o zoom. Sem ela, o resto funciona igual, e se o Gemini falhar o celular faz o trabalho.
 - Exportação e compartilhamento do SRT.
 - Aplicação dos cortes planejados, concatenação de vídeo/áudio e queima das legendas no MP4.
 - Recalculo dos timestamps SRT para a timeline resultante.
@@ -37,11 +40,14 @@ Aplicativo Flutter Android-first para editar vídeos e narrações com processam
 - Cancelamento de inferência Whisper e de operações FFmpeg.
 - Revisão/adição manual de legendas como recurso opcional.
 
-Os arquivos de vídeo e áudio são processados localmente. O aplicativo não envia mídia para servidores. A internet serve para baixar o modelo de transcrição, os efeitos sonoros e as atualizações.
+Os arquivos de vídeo e áudio são processados no próprio celular. A internet serve para baixar o modelo de transcrição, os efeitos sonoros e as atualizações.
+
+A exceção é o Gemini, só para quem põe a própria chave e aceita o aviso que aparece antes do primeiro envio. Aí o som da fala e fotos pequenas tiradas do vídeo vão para o Google; o vídeo inteiro não vai. Na chave grátis, o Google pode usar o que recebe para melhorar os produtos dele. Cada um dos dois envios pode ser desligado em Ajustes. A chave fica só no celular, fora da cópia de segurança do Android, e nunca neste repositório.
 
 ## Ainda precisa ser validado / evoluído
 
 - Tempo e memória do modelo grande em aparelho físico.
+- O Gemini com uma chave de verdade: até aqui ele foi testado com respostas simuladas, no formato da documentação do Google.
 - Retomada de uma inferência interrompida no meio; o app recupera o último estado completo salvo.
 - Ajustes finos dos cortes com base em vídeos reais em português.
 

@@ -7,6 +7,7 @@ import 'package:video_player/video_player.dart';
 
 import '../services/caption_look.dart';
 import '../widgets/caption_painter.dart';
+import 'motion.dart';
 import 'studio_controller.dart';
 import 'studio_files.dart';
 import 'studio_project.dart';
@@ -37,6 +38,9 @@ class _StudioStageState extends State<StudioStage> with SingleTickerProviderStat
   CaptionPlace? _dragging;
 
   LayerItem? _held;
+
+  /// Como a imagem estava quando os dedos encostaram, num vídeo com pontos.
+  Pose? _posing;
   Offset _moved = Offset.zero;
   bool _centered = false;
 
@@ -177,7 +181,16 @@ class _StudioStageState extends State<StudioStage> with SingleTickerProviderStat
     // A camada já tocada pode ser pega de qualquer lugar com dois dedos.
     final layer = _layerAt(from, box) ??
         (details.pointerCount > 1 && chosen is LayerItem && _visible(chosen) ? chosen : null);
-    if (layer == null) return;
+    if (layer == null) {
+      // Só um vídeo com ponto marcado muda de tamanho com os dedos.
+      if (chosen is! MainClip || chosen.points.isEmpty) return;
+      final motion = _c.motionHere;
+      if (motion == null || motion.clip.id != chosen.id) return;
+      _c.grab();
+      _posing = motion.markedAt(_c.placeIn(chosen));
+      _moved = Offset.zero;
+      return;
+    }
     _c.select(layer.id);
     _c.grab();
     setState(() {
@@ -190,6 +203,14 @@ class _StudioStageState extends State<StudioStage> with SingleTickerProviderStat
     if (_dragging case final now?) {
       setState(() => _dragging = CaptionPlace((now.x + details.focalPointDelta.dx / box.width).clamp(0.0, 1.0),
         (now.y + details.focalPointDelta.dy / box.height).clamp(0.0, 1.0)));
+      return;
+    }
+    if (_posing case final first?) {
+      _moved += details.focalPointDelta;
+      // Quase reto é reto.
+      final turn = first.turn + details.rotation;
+      _c.pose(Pose(zoom: (first.zoom * details.scale).clamp(0.2, 6.0), turn: turn.abs() < 0.05 ? 0 : turn,
+        x: (first.x + _moved.dx / box.width).clamp(-1.5, 1.5), y: (first.y + _moved.dy / box.width).clamp(-2.5, 2.5)));
       return;
     }
     final layer = _held;
@@ -214,6 +235,11 @@ class _StudioStageState extends State<StudioStage> with SingleTickerProviderStat
       setState(() {});
       return;
     }
+    if (_posing != null) {
+      _posing = null;
+      _c.drop();
+      return;
+    }
     if (_held == null) return;
     setState(() {
       _held = null;
@@ -222,12 +248,25 @@ class _StudioStageState extends State<StudioStage> with SingleTickerProviderStat
     _c.drop();
   }
 
-  Widget _fitted(StudioMedia media, BoxFit fit, Widget child) => ClipRect(child: SizedBox.expand(
-    child: FittedBox(fit: fit, child: SizedBox(width: 1000 * media.aspect, height: 1000, child: child))));
+  // A sobra fora da tela não é cortada aqui, porque um movimento pode trazê-la para dentro.
+  Widget _fitted(StudioMedia media, BoxFit fit, Widget child) => SizedBox.expand(
+    child: FittedBox(fit: fit, clipBehavior: Clip.none, child: SizedBox(width: 1000 * media.aspect, height: 1000, child: child)));
 
   Widget _photo(StudioMedia media, BoxFit fit) => Image.file(File(_c.files.pathOf(media)),
     fit: fit, width: double.infinity, height: double.infinity, cacheWidth: 1080, gaplessPlayback: true,
     errorBuilder: (_, error, stack) => const SizedBox.expand());
+
+  /// A imagem com o zoom, o giro e a transição desta hora.
+  Widget _moving(MainClip clip, Widget child) => ValueListenableBuilder(valueListenable: _c.player.position, child: child,
+    builder: (context, _, child) => LayoutBuilder(builder: (context, constraints) {
+      final motion = _c.motionOfClip(clip.id);
+      final pose = motion == null ? Pose.still : motion.poseAt(_c.placeIn(clip));
+      final width = constraints.maxWidth;
+      return Transform(alignment: Alignment.center, transform: Matrix4.identity()
+        ..translateByDouble(pose.x * width, pose.y * width, 0, 1)
+        ..rotateZ(pose.turn)
+        ..scaleByDouble(pose.zoom, pose.zoom, 1, 1), child: child);
+    }));
 
   /// A miniatura mais perto, enquanto o vídeo de verdade não abre.
   Widget _thumb(StudioMedia media, Duration source, BoxFit fit) {
@@ -251,10 +290,17 @@ class _StudioStageState extends State<StudioStage> with SingleTickerProviderStat
           Positioned.fill(key: ObjectKey(video), child: VideoPlayer(video)),
       const Positioned.fill(key: ValueKey('fundo'), child: ColoredBox(color: Colors.black)),
       Positioned.fill(key: const ValueKey('parada'), child: media.kind == MediaKind.photo
-          ? _photo(media, fit)
-          : current == null ? _thumb(media, now.source, fit) : const SizedBox.shrink()),
+          ? _moving(now.clip, _fitted(media, fit, _photo(media, BoxFit.fill)))
+          : current == null ? _moving(now.clip, _thumb(media, now.source, fit)) : const SizedBox.shrink()),
       if (current != null && media.kind == MediaKind.video)
-        Positioned.fill(key: ObjectKey(current), child: _fitted(media, fit, VideoPlayer(current))),
+        Positioned.fill(key: ObjectKey(current), child: _moving(now.clip, _fitted(media, fit, VideoPlayer(current)))),
+      // O clarão e o escuro das transições.
+      Positioned.fill(key: const ValueKey('luz'), child: ValueListenableBuilder(valueListenable: _c.player.position,
+        builder: (context, _, child) {
+          final light = _c.motionOfClip(now.clip.id)?.lightAt(_c.placeIn(now.clip)) ?? 0;
+          return light == 0 ? const SizedBox.expand() : ColoredBox(
+            color: (light > 0 ? Colors.white : Colors.black).withValues(alpha: light.abs().clamp(0.0, 1.0)));
+        })),
     ];
   }
 

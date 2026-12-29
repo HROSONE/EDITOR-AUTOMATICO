@@ -1,1 +1,1 @@
-Achar frases repetidas ficou bem mais rápido em áudio longo, e dá para continuar editando enquanto o app escuta.
+A tesoura agora pergunta: “Montar tudo” ou “Apenas cortes”. Montar tudo corta, põe legenda, zoom, giro, transição e efeitos sonoros, e você escolhe o que quer. Tem também keyframe, e em Ajustes o lugar da sua chave do Gemini.

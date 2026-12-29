@@ -9,12 +9,17 @@ import 'package:share_plus/share_plus.dart';
 import 'package:video_player/video_player.dart';
 
 import '../widgets/edit_caption_dialog.dart';
+import '../widgets/gemini_consent.dart';
 import '../widgets/video_preview.dart';
+import 'assembly.dart';
+import 'assembly_sheets.dart';
 import 'effect_pack.dart';
 import 'effects_panel.dart';
+import 'motion_panels.dart';
 import 'palette.dart';
 import 'studio_controller.dart';
 import 'studio_ears.dart';
+import 'studio_eyes.dart';
 import 'studio_files.dart';
 import 'studio_panels.dart';
 import 'studio_project.dart';
@@ -50,12 +55,12 @@ class PhonePicker extends StudioPicker {
 /// A tela de arquivos do Android abre no último lugar usado, que pode não ter o que a pessoa procura.
 const picturesHint = 'Não achou seus vídeos? Na tela de arquivos, toque nos três risquinhos no alto e escolha “Vídeos” ou “Imagens”.';
 
-enum _Panel { none, cut, caption, effects, volume, place, format }
+enum _Panel { none, cut, caption, effects, volume, place, format, moves, joins }
 
 /// O editor: a prévia em cima, a linha do tempo no meio e os botões embaixo.
 class StudioPage extends StatefulWidget {
   const StudioPage({super.key, required this.files, required this.title, this.onRenamed, this.picked = const [],
-    this.picker = const PhonePicker(), this.ears, this.effects});
+    this.picker = const PhonePicker(), this.ears, this.eyes, this.effects});
   final StudioFiles files;
   final String title;
   final Future<void> Function(String title)? onRenamed;
@@ -64,6 +69,7 @@ class StudioPage extends StatefulWidget {
   final List<PickedFile> picked;
   final StudioPicker picker;
   final StudioEars? ears;
+  final StudioEyes? eyes;
   final EffectPack? effects;
 
   @override
@@ -71,7 +77,7 @@ class StudioPage extends StatefulWidget {
 }
 
 class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, WidgetsBindingObserver {
-  late final StudioController _c = StudioController(widget.files, this, ears: widget.ears);
+  late final StudioController _c = StudioController(widget.files, this, ears: widget.ears, eyes: widget.eyes);
   late final EffectPack _effects = widget.effects ?? EffectPack();
   String _effectKind = EffectsPanel.categories.first;
   late String _title = widget.title;
@@ -200,6 +206,22 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
     await _tell(_c.addSound(picked, voice: voice));
   }
 
+  /// A tesoura pergunta: montar o vídeo todo ou só cortar as pausas.
+  Future<void> _build() async {
+    final all = await showModalBottomSheet<bool>(context: context, backgroundColor: Palette.surface, showDragHandle: true,
+      isScrollControlled: true, builder: (_) => const BuildChoiceSheet());
+    if (all == null || !mounted) return;
+    if (!all) return _cut(null);
+    final steps = await showModalBottomSheet<Set<AssemblyStep>>(context: context, backgroundColor: Palette.surface,
+      showDragHandle: true, isScrollControlled: true, builder: (_) => const AssemblySheet());
+    if (steps == null || !mounted) return;
+    final listens = steps.contains(AssemblyStep.captions) || steps.contains(AssemblyStep.retakes);
+    if (listens && !await askGemini(context, GeminiUse.sound) || !mounted) return;
+    if (steps.contains(AssemblyStep.eyes) && !await askGemini(context, GeminiUse.pictures) || !mounted) return;
+    _close();
+    await _tell(_c.assemble(steps, _effects));
+  }
+
   /// Um toque já corta; o painel mostra o que saiu e deixa ajustar.
   Future<void> _cut(String? id) async {
     final items = _c.targets(id);
@@ -278,7 +300,8 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
                       showCaption: _panel == _Panel.caption && _c.job == null),
                     if (_said case final text?) _Said(text),
                   ])))),
-                _Transport(controller: _c, onFullscreen: _fullscreen),
+                _Transport(controller: _c, onFullscreen: _fullscreen,
+                  onPoint: _panel == _Panel.none && _c.selected is MainClip ? _point : null),
                 if (_c.search case final search?) ListeningBar(job: search, onCancel: _c.cancelSearch),
                 SizedBox(height: _panel == _Panel.effects && _c.job == null
                     ? max(timeline + 96, min(432, constraints.maxHeight * 0.55)) : timeline + 96, child: _bottom(timeline)),
@@ -307,7 +330,8 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
     return Column(children: [
       SizedBox(height: timeline, child: TimelineView(controller: _c, onAdd: _addClips, onCue: _editCue)),
       SizedBox(height: 96, child: SingleChildScrollView(
-        key: ValueKey(_c.selected?.id), scrollDirection: Axis.horizontal,
+        // Com a chave, a barra volta do painel no lugar em que estava.
+        key: PageStorageKey('ferramentas ${_c.selected?.id}'), scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.fromLTRB(6, 11, 6, 0),
         child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: _tools()))),
     ]);
@@ -333,6 +357,10 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
           });
       case _Panel.format:
         return FormatPanel(controller: _c, onClose: _close);
+      case _Panel.moves:
+        return MovesPanel(controller: _c, onClose: _close, onSay: _say);
+      case _Panel.joins:
+        return JoinsPanel(controller: _c, onClose: _close, onSay: _say);
       case _Panel.volume:
         return item == null ? null : SliderPanel(controller: _c, title: 'Volume', value: item.volume, most: 2,
           icons: (Icons.volume_mute, Icons.volume_up), apply: item.withVolume, onClose: _close,
@@ -352,6 +380,15 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
     }
   }
 
+  void _point() {
+    final marked = _c.togglePoint();
+    if (marked == null) return _say('Leve o risco branco até o vídeo que você tocou.');
+    if (!marked) return _say('Ponto tirado.');
+    _say((_c.selected! as MainClip).points.length == 1
+        ? 'Ponto marcado. Agora mude o tamanho com dois dedos.'
+        : 'Outro ponto marcado. A imagem vai de um até o outro.');
+  }
+
   void _split(StudioItem item) {
     if (!_c.split(item.id)) _say('Leve o risco branco até onde você quer dividir.');
   }
@@ -360,12 +397,15 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
     final item = _c.selected;
     if (item == null) {
       return [
-        _Tool(Icons.content_cut, 'Corte automático', () => _cut(null), strong: true),
-        _Tool(Icons.subtitles_outlined, 'Legenda', () => _open(_Panel.caption)),
-        _Tool(Icons.graphic_eq, 'Efeitos sonoros', () => _open(_Panel.effects)),
-        _Tool(Icons.library_music_outlined, 'Música ou voz', _addSound),
-        _Tool(Icons.layers_outlined, 'Camada', _addLayer),
+        _Tool(Icons.content_cut, 'Montar ou cortar', _build, strong: true),
+        _Tool(Icons.subtitles_outlined, 'Legenda', () => _open(_Panel.caption), color: Palette.caption),
+        _Tool(Icons.graphic_eq, 'Efeitos sonoros', () => _open(_Panel.effects), color: Palette.effect),
+        _Tool(Icons.music_note, 'Música ou voz', _addSound, color: Palette.voice),
+        _Tool(Icons.layers_outlined, 'Camada', _addLayer, color: Palette.layer),
         _Tool(Icons.aspect_ratio, 'Formato', () => _open(_Panel.format)),
+        // Os menos usados ficam no fim, para quem arrasta para o lado.
+        _Tool(Icons.zoom_in, 'Zoom e giro', () => _open(_Panel.moves), color: Palette.blue),
+        _Tool(Icons.compare_arrows, 'Transição', () => _open(_Panel.joins), color: Palette.blue),
       ];
     }
     final media = _c.project.mediaOf(item);
@@ -431,18 +471,19 @@ class _NameDialogState extends State<_NameDialog> {
 }
 
 class _Tool extends StatelessWidget {
-  const _Tool(this.icon, this.label, this.onTap, {this.strong = false});
+  const _Tool(this.icon, this.label, this.onTap, {this.strong = false, this.color = Colors.white});
   final IconData icon;
   final String label;
   final VoidCallback onTap;
   final bool strong;
+  final Color color;
 
   @override
   Widget build(BuildContext context) => Semantics(button: true, label: label, excludeSemantics: true, onTap: onTap,
     child: InkWell(onTap: onTap, borderRadius: BorderRadius.circular(12),
       child: SizedBox(width: 74, height: 80, child: Column(children: [
         Container(width: 46, height: 38, decoration: BoxDecoration(color: strong ? Palette.red : Palette.surface,
-          borderRadius: BorderRadius.circular(12)), child: Icon(icon, size: 22, color: Colors.white)),
+          borderRadius: BorderRadius.circular(12)), child: Icon(icon, size: 22, color: color)),
         const SizedBox(height: 5),
         Text(label, textAlign: TextAlign.center, maxLines: 2, overflow: TextOverflow.ellipsis,
           textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.15),
@@ -454,27 +495,42 @@ class _Tool extends StatelessWidget {
 String _clock(Duration at) => '${at.inMinutes}:${(at.inSeconds % 60).toString().padLeft(2, '0')}';
 
 class _Transport extends StatelessWidget {
-  const _Transport({required this.controller, required this.onFullscreen});
+  const _Transport({required this.controller, required this.onFullscreen, this.onPoint});
   final StudioController controller;
   final VoidCallback onFullscreen;
+
+  /// Marca um ponto. Só com um vídeo tocado.
+  final VoidCallback? onPoint;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(listenable: controller.player, builder: (context, _) {
     final c = controller;
     final free = c.job == null;
+    final play = IconButton(tooltip: c.player.playing ? 'Pausar' : 'Tocar', iconSize: 34, padding: EdgeInsets.zero,
+      onPressed: free && c.project.duration > Duration.zero ? c.player.toggle : null,
+      icon: Icon(c.player.playing ? Icons.pause_rounded : Icons.play_arrow_rounded, color: Palette.paper));
+    // Mais juntos quando o botão do ponto entra na fila.
+    final close = onPoint == null ? null : IconButton.styleFrom(minimumSize: const Size(40, 46),
+      padding: EdgeInsets.zero, tapTargetSize: MaterialTapTargetSize.shrinkWrap);
     return SizedBox(height: 46, width: double.infinity, child: Stack(alignment: Alignment.center, children: [
       Positioned(left: 16, child: ValueListenableBuilder(valueListenable: c.player.position, builder: (context, at, _) =>
         Text.rich(TextSpan(style: const TextStyle(fontSize: 12.5, fontFeatures: [FontFeature.tabularFigures()]), children: [
           TextSpan(text: _clock(at), style: const TextStyle(fontWeight: FontWeight.w700)),
-          TextSpan(text: '  /  ${_clock(c.project.duration)}', style: const TextStyle(color: Palette.muted)),
+          // O botão do ponto precisa do lugar.
+          if (onPoint == null)
+            TextSpan(text: '  /  ${_clock(c.project.duration)}', style: const TextStyle(color: Palette.muted)),
         ])))),
-      IconButton(tooltip: c.player.playing ? 'Pausar' : 'Tocar', iconSize: 34, padding: EdgeInsets.zero,
-        onPressed: free && c.project.duration > Duration.zero ? c.player.toggle : null,
-        icon: Icon(c.player.playing ? Icons.pause_rounded : Icons.play_arrow_rounded, color: Palette.paper)),
+      if (onPoint == null) play,
       Positioned(right: 4, child: Row(children: [
-        IconButton(tooltip: 'Desfazer', onPressed: free && c.canUndo ? c.undo : null, icon: const Icon(Icons.undo, size: 21)),
-        IconButton(tooltip: 'Refazer', onPressed: free && c.canRedo ? c.redo : null, icon: const Icon(Icons.redo, size: 21)),
-        IconButton(tooltip: 'Tela cheia', onPressed: free ? onFullscreen : null, icon: const Icon(Icons.fullscreen, size: 23)),
+        if (onPoint != null) ...[
+          play,
+          ValueListenableBuilder(valueListenable: c.player.position, builder: (context, _, __) =>
+            KeyframeButton(marked: c.pointHere != null, onTap: free ? onPoint : null)),
+          const SizedBox(width: 4),
+        ],
+        IconButton(tooltip: 'Desfazer', style: close, onPressed: free && c.canUndo ? c.undo : null, icon: const Icon(Icons.undo, size: 21)),
+        IconButton(tooltip: 'Refazer', style: close, onPressed: free && c.canRedo ? c.redo : null, icon: const Icon(Icons.redo, size: 21)),
+        IconButton(tooltip: 'Tela cheia', style: close, onPressed: free ? onFullscreen : null, icon: const Icon(Icons.fullscreen, size: 23)),
       ])),
     ]));
   });
