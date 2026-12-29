@@ -579,7 +579,10 @@ class StudioController extends ChangeNotifier {
     File? result;
     final problem = await _work('Montando o vídeo', (stage, progress) async {
       stage('Deixe o app aberto até terminar.');
-      result = await StudioRender(_project, files).render(File('${files.folder.path}/pronto/$name.mp4'),
+      final folder = Directory('${files.folder.path}/pronto');
+      // Só o mais novo fica guardado, para não encher o celular.
+      if (await folder.exists()) await folder.delete(recursive: true);
+      result = await StudioRender(_project, files).render(File('${folder.path}/$name.mp4'),
         onProgress: (value) {
           if (_canceled) throw const CanceledWork();
           progress(value);

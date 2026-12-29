@@ -167,7 +167,7 @@ class StudioPlayer extends ChangeNotifier {
 
   /// O vídeo que mostra a faixa principal agora, se ele já abriu.
   VideoPlayerController? get picture {
-    final key = _at(position.value)?.key;
+    final key = _current?.key;
     for (final feed in _feeds) {
       if (key != null && feed.key == key && feed.ready) return feed.controller;
     }
@@ -188,6 +188,20 @@ class StudioPlayer extends ChangeNotifier {
       if (at < stretch.end) return at >= stretch.start ? stretch : null;
     }
     return null;
+  }
+
+  /// O trecho na tela. No fim do vídeo, o último continua aparecendo.
+  _Stretch? get _current {
+    final at = position.value;
+    final now = _at(at);
+    if (now != null || _stretches.isEmpty) return now;
+    return at == duration && at <= _stretches.last.end ? _stretches.last : null;
+  }
+
+  /// O que a faixa principal mostra agora, e em que hora do arquivo.
+  ({MainClip clip, Duration source})? get showing {
+    final now = _current;
+    return now == null ? null : (clip: now.clip, source: now.source.start + (position.value - now.start));
   }
 
   /// Troca o que está sendo tocado.
@@ -330,8 +344,7 @@ class StudioPlayer extends ChangeNotifier {
   void _aim() {
     if (_gone) return;
     final at = position.value;
-    final current = _at(at) ?? (at >= (_stretches.lastOrNull?.end ?? Duration.zero) &&
-        _stretches.isNotEmpty && at == duration ? _stretches.last : null);
+    final current = _current;
     final index = current == null ? -1 : _stretches.indexOf(current);
     bool moves(_Stretch? stretch) => stretch != null && _project.mediaOf(stretch.clip).kind == MediaKind.video;
     PictureFeed? used;

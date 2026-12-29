@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 import 'dart:ui' as ui;
 
@@ -113,6 +114,9 @@ class _TimelineViewState extends State<TimelineView> with TickerProviderStateMix
   _Grab _grab = _Grab.none;
   double _moved = 0;
 
+  /// Onde o dedo encostou. O arrasto só é percebido um pouco depois.
+  Offset _down = Offset.zero;
+
   /// Enquanto a borda é puxada, a linha fica parada nesta hora.
   double? _frozen;
   double _shift = 0;
@@ -121,6 +125,12 @@ class _TimelineViewState extends State<TimelineView> with TickerProviderStateMix
   Offset _carryFrom = Offset.zero;
   Offset _carryNow = Offset.zero;
   int? _dropAt;
+
+  /// Ao trocar de lugar, os vídeos viram quadradinhos lado a lado, para um
+  /// vídeo comprido caber na tela. Aqui fica o começo da fila.
+  double _tiles = 0;
+  Timer? _roll;
+  static const tile = 58.0;
   Duration? _snapped;
   _Layout? _layout;
   StudioProject? _layoutOf;
@@ -155,6 +165,7 @@ class _TimelineViewState extends State<TimelineView> with TickerProviderStateMix
   @override
   void dispose() {
     _c.removeListener(_projectChanged);
+    _roll?.cancel();
     _glide.dispose();
     _settle.dispose();
     _paint.dispose();
@@ -220,7 +231,7 @@ class _TimelineViewState extends State<TimelineView> with TickerProviderStateMix
     _touched = true;
     _moved = 0;
     _scaleAtGrab = _scale;
-    _grab = details.pointerCount > 1 ? _Grab.view : _handleAt(details.localFocalPoint, width);
+    _grab = details.pointerCount > 1 ? _Grab.view : _handleAt(_down, width);
     if (_grab == _Grab.none) _grab = _Grab.view;
     if (_grab == _Grab.view) {
       if (_c.player.playing) _c.player.pause();
@@ -357,10 +368,23 @@ class _TimelineViewState extends State<TimelineView> with TickerProviderStateMix
     _c.select(item.id);
     _c.grab();
     _frozen = _c.position.inMicroseconds / 1e6;
+    final index = _c.project.clips.indexWhere((clip) => clip.id == item.id);
     setState(() {
       _carried = item;
       _carryFrom = _carryNow = point;
-      _dropAt = item is MainClip ? _c.project.clips.indexWhere((clip) => clip.id == item.id) : null;
+      _dropAt = item is MainClip ? index : null;
+      _tiles = point.dx - (index + 0.5) * tile;
+    });
+    if (item is! MainClip) return;
+    // Perto da beirada a fila anda sozinha.
+    _roll = Timer.periodic(const Duration(milliseconds: 16), (_) {
+      final x = _carryNow.dx;
+      final length = _c.project.clips.length * tile;
+      final pull = x < 36 && _tiles < 20 ? min(1.0, (36 - x) / 36) * 6
+          : x > width - 36 && _tiles + length > width - 20 ? -min(1.0, (x - width + 36) / 36) * 6 : 0.0;
+      if (pull == 0) return;
+      _tiles += pull;
+      _carry(_carryNow, width);
     });
   }
 
@@ -374,12 +398,7 @@ class _TimelineViewState extends State<TimelineView> with TickerProviderStateMix
       final start = _snapTo(moved, item.id, length: item.duration);
       _c.drag(before.replacing(item.id, [item.withStart(start)]));
     } else {
-      // Cai onde o meio dela passa do meio da vizinha.
-      final placed = before.placedClips;
-      final mine = placed.firstWhere((other) => other.clip.id == item.id);
-      final middle = mine.start + mine.clip.duration * 0.5 + _time((point.dx - _carryFrom.dx) / _scale);
-      final to = placed.where((other) => other.clip.id != item.id &&
-          other.start + other.clip.duration * 0.5 < middle).length;
+      final to = ((point.dx - _tiles) / tile).floor().clamp(0, before.clips.length - 1);
       if (to != _dropAt) HapticFeedback.selectionClick();
       _dropAt = to;
     }
@@ -390,6 +409,7 @@ class _TimelineViewState extends State<TimelineView> with TickerProviderStateMix
     final item = _carried;
     if (item == null) return;
     final to = _dropAt;
+    _roll?.cancel();
     setState(() {
       _carried = null;
       _dropAt = null;
@@ -406,7 +426,9 @@ class _TimelineViewState extends State<TimelineView> with TickerProviderStateMix
     final empty = _c.project.duration == Duration.zero && _c.project.clips.isEmpty;
     _top = _top.clamp(0.0, max(0.0, layout.height - size.height));
     return ClipRect(child: Stack(children: [
-      Positioned.fill(child: GestureDetector(
+      Positioned.fill(child: Listener(
+        onPointerDown: (event) => _down = event.localPosition,
+        child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onScaleStart: (details) => _start(details, size.width),
         onScaleUpdate: (details) => _update(details, size.height),
@@ -418,7 +440,7 @@ class _TimelineViewState extends State<TimelineView> with TickerProviderStateMix
         onLongPressCancel: _put,
         child: RepaintBoundary(child: CustomPaint(
           painter: _TimelinePainter(this, Listenable.merge([_c.player.position, _paint])))),
-      )),
+      ))),
       if (widget.onAdd != null && _c.selected == null && _carried == null)
         AnimatedBuilder(animation: _paint, builder: (context, child) =>
           Positioned(right: 10, top: layout.mainTop - _top + 7, child: child!),
@@ -444,7 +466,7 @@ class _TimelinePainter extends CustomPainter {
   TextPainter _text(String text, Color color, double size, {FontWeight weight = FontWeight.w700}) {
     if (_texts.length > 400) _texts.clear();
     return _texts[(text, color, size)] ??= TextPainter(
-      text: TextSpan(text: text, style: TextStyle(color: color, fontSize: size, fontWeight: weight)),
+      text: TextSpan(text: text, style: TextStyle(color: color, fontSize: size, fontWeight: weight, fontFamily: 'Roboto')),
       textDirection: TextDirection.ltr, maxLines: 1)..layout();
   }
 
@@ -471,23 +493,15 @@ class _TimelinePainter extends CustomPainter {
     }
     _Box? top;
     for (final box in layout.boxes) {
+      if (carried is MainClip && box.row == _Row.main) continue;
       if (box.item?.id == selected && selected != null) {
         top = box;
         continue;
       }
       _box(canvas, size, box, false);
     }
-    if (top != null) {
-      if (carried is MainClip) {
-        _dropMark(canvas, size, layout);
-        canvas.save();
-        canvas.translate(view._carryNow.dx - view._carryFrom.dx, min(0, view._carryNow.dy - view._carryFrom.dy) - 6);
-        _box(canvas, size, top, true);
-        canvas.restore();
-      } else {
-        _box(canvas, size, top, true);
-      }
-    }
+    if (top != null) _box(canvas, size, top, true);
+    if (carried is MainClip) _queue(canvas, layout, carried);
     canvas.restore();
 
     _ruler(canvas, size);
@@ -502,15 +516,33 @@ class _TimelinePainter extends CustomPainter {
       bottomLeft: const Radius.circular(6), bottomRight: const Radius.circular(6)), white);
   }
 
-  void _dropMark(Canvas canvas, Size size, _Layout layout) {
-    final to = view._dropAt;
-    if (to == null) return;
-    final others = [for (final placed in c.project.placedClips) if (placed.clip.id != view._carried!.id) placed];
-    final Duration at = to < others.length ? others[to].start
-        : others.isEmpty ? Duration.zero : others.last.start + others.last.clip.duration;
-    final x = view._xOf(at, size.width);
-    canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(x - 2, layout.mainTop - 5, 4, _Layout.mainHeight + 10),
-      const Radius.circular(2)), Paint()..color = Palette.caption);
+  /// A fila de quadradinhos, com o carregado debaixo do dedo.
+  void _queue(Canvas canvas, _Layout layout, MainClip carried) {
+    const tile = _TimelineViewState.tile;
+    final clips = [for (final clip in c.project.clips) if (clip.id != carried.id) clip];
+    for (var i = 0; i < clips.length; i++) {
+      final place = i < view._dropAt! ? i : i + 1;
+      _tile(canvas, clips[i], Rect.fromLTWH(view._tiles + place * tile, layout.mainTop, tile, _Layout.mainHeight), false);
+    }
+    final finger = view._carryNow;
+    _tile(canvas, carried, Rect.fromLTWH(finger.dx - tile / 2,
+      layout.mainTop - 8 + min(0, finger.dy - view._carryFrom.dy), tile, _Layout.mainHeight), true);
+  }
+
+  void _tile(Canvas canvas, MainClip clip, Rect place, bool held) {
+    final rect = Rect.fromLTRB(place.left + 1, place.top, place.right - 1, place.bottom);
+    final shape = RRect.fromRectAndRadius(rect, const Radius.circular(7));
+    final media = c.project.mediaOf(clip);
+    canvas.save();
+    canvas.clipRRect(shape);
+    canvas.drawRect(rect, Paint()..color = Palette.surface);
+    if (c.thumbsOf(media) case final images?) {
+      final at = media.kind == MediaKind.photo ? 0
+          : (clip.keep.first.start.inMilliseconds / StudioFiles.thumbStep(media).inMilliseconds).round();
+      _cover(canvas, images[at.clamp(0, images.length - 1)], rect);
+    }
+    canvas.restore();
+    if (held) canvas.drawRRect(shape.deflate(1), Paint()..color = Palette.caption..style = PaintingStyle.stroke..strokeWidth = 3);
   }
 
   void _ruler(Canvas canvas, Size size) {

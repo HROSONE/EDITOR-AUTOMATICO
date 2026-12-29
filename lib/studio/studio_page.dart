@@ -1,0 +1,588 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:video_player/video_player.dart';
+
+import '../widgets/edit_caption_dialog.dart';
+import '../widgets/video_preview.dart';
+import 'palette.dart';
+import 'studio_controller.dart';
+import 'studio_ears.dart';
+import 'studio_files.dart';
+import 'studio_panels.dart';
+import 'studio_project.dart';
+import 'studio_stage.dart';
+import 'timeline_view.dart';
+
+typedef PickedFile = ({String path, String name});
+
+/// Abre a galeria ou os arquivos do celular.
+abstract class StudioPicker {
+  const StudioPicker();
+  Future<List<PickedFile>> pictures();
+  Future<PickedFile?> sound();
+}
+
+class PhonePicker extends StudioPicker {
+  const PhonePicker();
+
+  Future<List<PickedFile>> _pick(FileType type, {required bool several}) async {
+    // Sem isto o seletor espreme cada foto antes de entregar.
+    final result = await FilePicker.platform.pickFiles(type: type, allowMultiple: several,
+      allowCompression: false, compressionQuality: 0);
+    return [for (final file in result?.files ?? const <PlatformFile>[])
+      if (file.path case final path?) (path: path, name: file.name)];
+  }
+
+  @override
+  Future<List<PickedFile>> pictures() => _pick(FileType.media, several: true);
+  @override
+  Future<PickedFile?> sound() async => (await _pick(FileType.audio, several: false)).firstOrNull;
+}
+
+enum _Panel { none, cut, caption, volume, place, format }
+
+/// O editor: a prévia em cima, a linha do tempo no meio e os botões embaixo.
+class StudioPage extends StatefulWidget {
+  const StudioPage({super.key, required this.files, required this.title, this.onRenamed, this.picked = const [],
+    this.picker = const PhonePicker(), this.ears});
+  final StudioFiles files;
+  final String title;
+  final Future<void> Function(String title)? onRenamed;
+
+  /// O que a pessoa acabou de escolher na galeria, para um projeto novo.
+  final List<PickedFile> picked;
+  final StudioPicker picker;
+  final StudioEars? ears;
+
+  @override
+  State<StudioPage> createState() => _StudioPageState();
+}
+
+class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, WidgetsBindingObserver {
+  late final StudioController _c = StudioController(widget.files, this, ears: widget.ears);
+  late String _title = widget.title;
+  _Panel _panel = _Panel.none;
+
+  /// O item que o painel aberto está mudando.
+  String? _target;
+  bool _loading = true;
+  bool _picking = false;
+
+  /// O recado curto aparece em cima da prévia, para não tapar os botões.
+  String? _said;
+  Timer? _hush;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    unawaited(_load());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _hush?.cancel();
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) unawaited(_c.player.pause());
+  }
+
+  Future<void> _load() async {
+    try {
+      await _c.load();
+    } on Object {
+      if (mounted) setState(() { _loading = false; _error = 'Não consegui abrir este projeto.'; });
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _loading = false);
+    if (widget.picked.isNotEmpty) await _tell(_c.addClips(widget.picked));
+  }
+
+  void _say(String text) {
+    if (!mounted) return;
+    _hush?.cancel();
+    _hush = Timer(Duration(seconds: text.length > 90 ? 8 : 4), () {
+      if (mounted) setState(() => _said = null);
+    });
+    setState(() => _said = text);
+  }
+
+  Future<void> _tell(Future<String?> message) async {
+    final text = await message;
+    if (text != null) _say(text);
+  }
+
+  void _open(_Panel panel, {String? target}) => setState(() {
+    _panel = panel;
+    _target = target;
+  });
+  void _close() => _open(_Panel.none);
+
+  Future<T?> _choose<T>(Future<T?> Function() pick) async {
+    if (_picking) return null;
+    _picking = true;
+    unawaited(_c.player.pause());
+    try {
+      return await pick();
+    } on Object {
+      _say('Não consegui abrir a galeria. Tente de novo.');
+      return null;
+    } finally {
+      _picking = false;
+    }
+  }
+
+  Future<void> _addClips() async {
+    final picked = await _choose<List<PickedFile>>(widget.picker.pictures);
+    if (picked != null && mounted) await _tell(_c.addClips(picked));
+  }
+
+  Future<void> _addLayer() async {
+    final picked = await _choose<List<PickedFile>>(widget.picker.pictures);
+    if (picked == null || picked.isEmpty || !mounted) return;
+    final before = _c.project.layers.length;
+    await _tell(_c.addLayers(picked));
+    if (mounted && _c.project.layers.length > before) _say('Arraste a camada em cima do vídeo. Com dois dedos ela cresce.');
+  }
+
+  Future<void> _addSound() async {
+    final voice = await showModalBottomSheet<bool>(
+      context: context, backgroundColor: Palette.surface, showDragHandle: true,
+      builder: (context) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        ListTile(leading: const Icon(Icons.mic_none, color: Palette.voice, size: 30), title: const Text('Narração'),
+          subtitle: const Text('Uma voz. Dá para cortar as pausas e fazer a legenda dela.'),
+          onTap: () => Navigator.pop(context, true)),
+        ListTile(leading: const Icon(Icons.music_note, color: Palette.music, size: 30), title: const Text('Música'),
+          subtitle: const Text('Fica tocando no fundo, mais baixa que a fala.'),
+          onTap: () => Navigator.pop(context, false)),
+        const SizedBox(height: 12),
+      ])));
+    if (voice == null || !mounted) return;
+    final picked = await _choose<PickedFile>(widget.picker.sound);
+    if (!mounted) return;
+    // A tela de arquivos do Android abre nos recentes, que muitas vezes não mostram áudio.
+    if (picked == null) {
+      return _say('Não achou o áudio? Na tela de arquivos, toque nos três risquinhos no alto e escolha “Áudio” ou “Downloads”.');
+    }
+    await _tell(_c.addSound(picked, voice: voice));
+  }
+
+  /// Um toque já corta; o painel mostra o que saiu e deixa ajustar.
+  Future<void> _cut(String? id) async {
+    final items = _c.targets(id);
+    if (items.isEmpty) return _say('Coloque um vídeo com fala ou uma narração primeiro.');
+    _open(_Panel.cut, target: id);
+    if (!items.every(_c.isCut)) await _tell(_c.cutPauses(items));
+  }
+
+  Future<void> _editCue(PlacedCue placed) async {
+    unawaited(_c.player.pause());
+    _c.player.seek(placed.cue.start + (placed.cue.end - placed.cue.start) * 0.5);
+    final old = _c.textOf(placed);
+    final text = await showDialog<String>(context: context, builder: (_) => EditCaptionDialog(text: old));
+    if (text != null && text != old && mounted) _c.rewrite(placed, text);
+  }
+
+  Future<void> _rename() async {
+    final name = await askProjectName(context, _title);
+    if (name == null || !mounted) return;
+    setState(() => _title = name);
+    await widget.onRenamed?.call(name);
+  }
+
+  Future<void> _export() async {
+    if (_c.project.duration == Duration.zero) return _say('Coloque um vídeo ou uma foto primeiro.');
+    _c.select(null);
+    _close();
+    final name = _title.replaceAll(RegExp(r'[^\p{L}\p{N} _-]', unicode: true), '').trim();
+    final result = await _c.export(name.isEmpty ? 'video' : name);
+    if (!mounted) return;
+    final file = result.file;
+    if (file == null) return _say(result.problem ?? 'Não deu certo.');
+    await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => _ResultPage(file: file, title: _title)));
+  }
+
+  Future<void> _leave() async {
+    if (_c.job != null) {
+      final stop = await showDialog<bool>(context: context, builder: (context) => AlertDialog(
+        title: const Text('Sair agora?'),
+        content: const Text('O que está sendo feito agora vai parar. O resto do projeto fica guardado.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Continuar aqui')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Sair')),
+        ]));
+      if (stop != true || !mounted) return;
+    } else if (_panel != _Panel.none) {
+      return _close();
+    } else if (_c.selected != null) {
+      return _c.select(null);
+    }
+    if (mounted) Navigator.of(context).pop();
+  }
+
+  Future<void> _fullscreen() => Navigator.of(context).push(MaterialPageRoute<void>(
+    fullscreenDialog: true, builder: (_) => _FullscreenStage(controller: _c)));
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: false,
+    onPopInvokedWithResult: (popped, _) { if (!popped) unawaited(_leave()); },
+    child: Scaffold(
+      body: SafeArea(child: _loading
+        ? const Center(child: CircularProgressIndicator())
+        : _error != null
+          ? Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Text(_error!), TextButton(onPressed: () => Navigator.pop(context), child: const Text('Voltar'))]))
+          : LayoutBuilder(builder: (context, constraints) {
+              // Numa tela baixa a linha encolhe, para sobrar prévia.
+              final timeline = min(236.0, max(150.0, constraints.maxHeight * 0.32));
+              return ListenableBuilder(listenable: _c, builder: (context, _) => Column(children: [
+                _topBar(),
+                Expanded(child: ColoredBox(color: Palette.stage, child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Stack(fit: StackFit.expand, children: [
+                    StudioStage(controller: _c, touchable: _c.job == null,
+                      showCaption: _panel == _Panel.caption && _c.job == null),
+                    if (_said case final text?) _Said(text),
+                  ])))),
+                _Transport(controller: _c, onFullscreen: _fullscreen),
+                SizedBox(height: timeline + 96, child: _bottom(timeline)),
+              ]));
+            })),
+    ));
+
+  Widget _topBar() => Padding(padding: const EdgeInsets.fromLTRB(4, 4, 12, 6), child: Row(children: [
+    IconButton(tooltip: 'Voltar', onPressed: _leave, icon: const Icon(Icons.arrow_back)),
+    Expanded(child: Align(alignment: Alignment.centerLeft, child: InkWell(
+      onTap: widget.onRenamed == null ? null : _rename, borderRadius: BorderRadius.circular(8),
+      child: Padding(padding: const EdgeInsets.all(8), child: Text(_title, maxLines: 1, overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)))))),
+    const SizedBox(width: 8),
+    FilledButton(onPressed: _c.job == null && _c.project.duration > Duration.zero ? _export : null,
+      child: const Text('Salvar vídeo', style: TextStyle(fontWeight: FontWeight.w700))),
+  ]));
+
+  Widget _bottom(double timeline) {
+    final job = _c.job;
+    if (job != null) return JobPanel(job: job, onCancel: _c.cancelJob);
+    if (_panel != _Panel.none) {
+      final panel = _openPanel();
+      if (panel != null) return panel;
+    }
+    return Column(children: [
+      SizedBox(height: timeline, child: TimelineView(controller: _c, onAdd: _addClips, onCue: _editCue)),
+      SizedBox(height: 96, child: SingleChildScrollView(
+        key: ValueKey(_c.selected?.id), scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.fromLTRB(6, 11, 6, 0),
+        child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: _tools()))),
+    ]);
+  }
+
+  /// Nulo quando o item do painel não existe mais.
+  Widget? _openPanel() {
+    final item = _c.project.find(_target);
+    switch (_panel) {
+      case _Panel.none:
+        return null;
+      case _Panel.cut:
+        final items = _c.targets(_target);
+        return items.isEmpty ? null : CutPanel(controller: _c, items: items, onClose: _close, onTell: _tell);
+      case _Panel.caption:
+        return CaptionPanel(controller: _c, onClose: _close, onTell: _tell);
+      case _Panel.format:
+        return FormatPanel(controller: _c, onClose: _close);
+      case _Panel.volume:
+        return item == null ? null : SliderPanel(controller: _c, title: 'Volume', value: item.volume, most: 2,
+          icons: (Icons.volume_mute, Icons.volume_up), apply: item.withVolume, onClose: _close,
+          help: 'Em 100% o som fica como veio. Em 0% fica mudo.');
+      case _Panel.place:
+        return item is! LayerItem ? null : SliderPanel(controller: _c, title: 'Tamanho e lugar', value: item.size,
+          least: 0.08, most: 2, icons: (Icons.photo_size_select_small, Icons.photo_size_select_large),
+          apply: (value) => item.copyWith(size: value), onClose: _close,
+          help: 'Para mudar de lugar, arraste a camada em cima do vídeo.',
+          extra: Wrap(spacing: 8, children: [
+            ActionChip(label: const Text('Tela inteira'), onPressed: () {
+              final canvas = _c.project.canvas.aspectRatio, own = _c.project.mediaOf(item).aspect;
+              _c.change(item.copyWith(x: 0.5, y: 0.5, size: max(1, own / canvas)));
+            }),
+            ActionChip(label: const Text('No meio'), onPressed: () => _c.change(item.copyWith(x: 0.5, y: 0.5))),
+          ]));
+    }
+  }
+
+  void _split(StudioItem item) {
+    if (!_c.split(item.id)) _say('Leve o risco branco até onde você quer dividir.');
+  }
+
+  List<Widget> _tools() {
+    final item = _c.selected;
+    if (item == null) {
+      return [
+        _Tool(Icons.content_cut, 'Corte automático', () => _cut(null), strong: true),
+        _Tool(Icons.subtitles_outlined, 'Legenda', () => _open(_Panel.caption)),
+        _Tool(Icons.library_music_outlined, 'Música ou voz', _addSound),
+        _Tool(Icons.layers_outlined, 'Camada', _addLayer),
+        _Tool(Icons.aspect_ratio, 'Formato', () => _open(_Panel.format)),
+        _Tool(Icons.auto_fix_high, 'Efeito (em breve)', () => _say('Os efeitos sonoros chegam numa próxima versão.'), off: true),
+      ];
+    }
+    final media = _c.project.mediaOf(item);
+    final volume = _Tool(item.volume <= 0 ? Icons.volume_off : Icons.volume_up_outlined, 'Volume',
+      () => _open(_Panel.volume, target: item.id));
+    return [
+      if (item is SoundItem && item.voice) ...[
+        _Tool(Icons.content_cut, 'Cortar narração', () => _cut(item.id), strong: true),
+        _Tool(Icons.subtitles_outlined, 'Legenda desta voz', () => _open(_Panel.caption)),
+      ],
+      if (item is MainClip && media.hasSound)
+        _Tool(Icons.content_cut, 'Corte automático', () => _cut(item.id), strong: true),
+      if (item is LayerItem)
+        _Tool(Icons.open_in_full, 'Tamanho e lugar', () => _open(_Panel.place, target: item.id)),
+      _Tool(Icons.vertical_split_outlined, 'Dividir', () => _split(item)),
+      if (media.hasSound) volume,
+      if (item is MainClip && (media.aspect / _c.project.canvas.aspectRatio - 1).abs() > 0.02)
+        _Tool(item.fill ? Icons.fit_screen_outlined : Icons.fullscreen, item.fill ? 'Mostrar inteiro' : 'Encher a tela',
+          () => _c.change(item.copyWith(fill: !item.fill))),
+      _Tool(Icons.copy, 'Duplicar', () => _c.duplicate(item.id)),
+      _Tool(Icons.delete_outline, 'Apagar', () => _c.remove(item.id)),
+    ];
+  }
+}
+
+/// Pede um nome para o projeto. Nulo se a pessoa desistir.
+Future<String?> askProjectName(BuildContext context, String old) => showDialog<String>(
+  context: context, builder: (_) => _NameDialog(old: old));
+
+class _NameDialog extends StatefulWidget {
+  const _NameDialog({required this.old});
+  final String old;
+  @override
+  State<_NameDialog> createState() => _NameDialogState();
+}
+
+class _NameDialogState extends State<_NameDialog> {
+  late final _text = TextEditingController(text: widget.old)
+    ..selection = TextSelection(baseOffset: 0, extentOffset: widget.old.length);
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  void _done() {
+    final name = _text.text.trim();
+    Navigator.pop(context, name.isEmpty || name == widget.old ? null : name);
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: const Text('Nome do projeto'),
+    content: TextField(controller: _text, autofocus: true, maxLength: 60, onSubmitted: (_) => _done(),
+      textCapitalization: TextCapitalization.sentences, decoration: const InputDecoration(border: OutlineInputBorder())),
+    actions: [
+      TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
+      FilledButton(onPressed: _done, child: const Text('Salvar')),
+    ]);
+}
+
+class _Tool extends StatelessWidget {
+  const _Tool(this.icon, this.label, this.onTap, {this.strong = false, this.off = false});
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final bool strong;
+  final bool off;
+
+  @override
+  Widget build(BuildContext context) => Semantics(button: true, label: label, excludeSemantics: true, onTap: onTap,
+    child: InkWell(onTap: onTap, borderRadius: BorderRadius.circular(12), child: Opacity(opacity: off ? 0.45 : 1,
+      child: SizedBox(width: 74, height: 80, child: Column(children: [
+        Container(width: 46, height: 38, decoration: BoxDecoration(color: strong ? Palette.red : Palette.surface,
+          borderRadius: BorderRadius.circular(12)), child: Icon(icon, size: 22, color: Colors.white)),
+        const SizedBox(height: 5),
+        Text(label, textAlign: TextAlign.center, maxLines: 2, overflow: TextOverflow.ellipsis,
+          textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.15),
+          style: const TextStyle(fontSize: 11, height: 1.15, fontWeight: FontWeight.w600)),
+      ])))));
+}
+
+/// 1:07
+String _clock(Duration at) => '${at.inMinutes}:${(at.inSeconds % 60).toString().padLeft(2, '0')}';
+
+class _Transport extends StatelessWidget {
+  const _Transport({required this.controller, required this.onFullscreen});
+  final StudioController controller;
+  final VoidCallback onFullscreen;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(listenable: controller.player, builder: (context, _) {
+    final c = controller;
+    final free = c.job == null;
+    return SizedBox(height: 46, width: double.infinity, child: Stack(alignment: Alignment.center, children: [
+      Positioned(left: 16, child: ValueListenableBuilder(valueListenable: c.player.position, builder: (context, at, _) =>
+        Text.rich(TextSpan(style: const TextStyle(fontSize: 12.5, fontFeatures: [FontFeature.tabularFigures()]), children: [
+          TextSpan(text: _clock(at), style: const TextStyle(fontWeight: FontWeight.w700)),
+          TextSpan(text: '  /  ${_clock(c.project.duration)}', style: const TextStyle(color: Palette.muted)),
+        ])))),
+      IconButton(tooltip: c.player.playing ? 'Pausar' : 'Tocar', iconSize: 34, padding: EdgeInsets.zero,
+        onPressed: free && c.project.duration > Duration.zero ? c.player.toggle : null,
+        icon: Icon(c.player.playing ? Icons.pause_rounded : Icons.play_arrow_rounded, color: Palette.paper)),
+      Positioned(right: 4, child: Row(children: [
+        IconButton(tooltip: 'Desfazer', onPressed: free && c.canUndo ? c.undo : null, icon: const Icon(Icons.undo, size: 21)),
+        IconButton(tooltip: 'Refazer', onPressed: free && c.canRedo ? c.redo : null, icon: const Icon(Icons.redo, size: 21)),
+        IconButton(tooltip: 'Tela cheia', onPressed: free ? onFullscreen : null, icon: const Icon(Icons.fullscreen, size: 23)),
+      ])),
+    ]));
+  });
+}
+
+class _FullscreenStage extends StatefulWidget {
+  const _FullscreenStage({required this.controller});
+  final StudioController controller;
+  @override
+  State<_FullscreenStage> createState() => _FullscreenStageState();
+}
+
+class _FullscreenStageState extends State<_FullscreenStage> {
+  bool _controls = true;
+
+  @override
+  void initState() {
+    super.initState();
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
+    if (widget.controller.project.canvas.aspectRatio > 1) {
+      SystemChrome.setPreferredOrientations([DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]);
+    }
+    unawaited(widget.controller.player.play());
+  }
+
+  @override
+  void dispose() {
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    SystemChrome.setPreferredOrientations(const []);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(backgroundColor: Colors.black, body: Stack(children: [
+    Positioned.fill(child: GestureDetector(behavior: HitTestBehavior.opaque,
+      onTap: () => setState(() => _controls = !_controls),
+      child: StudioStage(controller: widget.controller, touchable: false))),
+    if (_controls) Positioned(left: 0, right: 0, bottom: 0, child: ColoredBox(color: Colors.black54,
+      child: SafeArea(top: false, child: _Controls(widget.controller)))),
+  ]));
+}
+
+class _Said extends StatelessWidget {
+  const _Said(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(child: Align(alignment: Alignment.bottomCenter,
+    child: Semantics(liveRegion: true, child: Container(
+      margin: const EdgeInsets.fromLTRB(20, 0, 20, 10), padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+      decoration: BoxDecoration(color: Palette.paper, borderRadius: BorderRadius.circular(12),
+        boxShadow: const [BoxShadow(color: Colors.black45, blurRadius: 12)]),
+      child: Text(text, textAlign: TextAlign.center,
+        style: const TextStyle(color: Palette.navy, fontSize: 13.5, fontWeight: FontWeight.w600))))));
+}
+
+/// Tocar, a barra do tempo e sair da tela cheia.
+class _Controls extends StatelessWidget {
+  const _Controls(this.controller);
+  final StudioController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final player = controller.player;
+    return ListenableBuilder(listenable: Listenable.merge([player, player.position]), builder: (context, _) {
+      final most = max(1.0, player.duration.inMilliseconds.toDouble());
+      return Row(children: [
+        IconButton(tooltip: player.playing ? 'Pausar' : 'Tocar', onPressed: player.toggle,
+          icon: Icon(player.playing ? Icons.pause : Icons.play_arrow)),
+        Text(_clock(player.position.value)),
+        Expanded(child: Slider(max: most, value: player.position.value.inMilliseconds.toDouble().clamp(0, most),
+          onChanged: (value) => player.seek(Duration(milliseconds: value.round())))),
+        Text(_clock(player.duration)),
+        IconButton(tooltip: 'Sair da tela cheia', onPressed: () => Navigator.pop(context),
+          icon: const Icon(Icons.fullscreen_exit)),
+      ]);
+    });
+  }
+}
+
+/// O vídeo pronto, para ver e mandar para onde quiser.
+class _ResultPage extends StatefulWidget {
+  const _ResultPage({required this.file, required this.title});
+  final File file;
+  final String title;
+  @override
+  State<_ResultPage> createState() => _ResultPageState();
+}
+
+class _ResultPageState extends State<_ResultPage> {
+  late final _video = VideoPlayerController.file(widget.file);
+  String? _size;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_open());
+  }
+
+  Future<void> _open() async {
+    final bytes = await widget.file.length();
+    if (mounted) setState(() => _size = '${(bytes / 1e6).toStringAsFixed(1).replaceAll('.', ',')} MB');
+    try {
+      await _video.initialize();
+      if (mounted) setState(() {});
+    } on Object {
+      // Sem prévia, ainda dá para compartilhar.
+    }
+  }
+
+  @override
+  void dispose() {
+    _video.dispose();
+    super.dispose();
+  }
+
+  Future<void> _share() async {
+    unawaited(_video.pause());
+    try {
+      await Share.shareXFiles([XFile(widget.file.path, mimeType: 'video/mp4')]);
+    } on Object catch (error) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Não consegui compartilhar: $error')));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Vídeo pronto')),
+    body: SafeArea(child: ListView(padding: const EdgeInsets.all(18), children: [
+      if (_video.value.isInitialized) VideoPreview(controller: _video)
+      else const SizedBox(height: 300, child: Center(child: CircularProgressIndicator())),
+      const SizedBox(height: 8),
+      Center(child: Text([widget.title, if (_size != null) _size!].join('  ·  '), style: const TextStyle(color: Palette.muted))),
+      const SizedBox(height: 14),
+      FilledButton.icon(onPressed: _share, icon: const Icon(Icons.share),
+        style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)), label: const Text('Salvar ou compartilhar')),
+      const SizedBox(height: 8),
+      TextButton(onPressed: () => Navigator.pop(context), child: const Text('Voltar para a edição')),
+    ])),
+  );
+}

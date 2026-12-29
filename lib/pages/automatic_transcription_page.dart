@@ -18,6 +18,7 @@ import '../services/speech_engine.dart';
 import '../services/transcription_models.dart';
 import '../widgets/caption_font_picker.dart';
 import '../widgets/caption_stage.dart';
+import '../widgets/edit_caption_dialog.dart';
 import '../widgets/edit_widgets.dart';
 import '../widgets/retakes_section.dart';
 import '../widgets/video_preview.dart';
@@ -287,7 +288,7 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
   Future<void> _editCue(int index) async {
     final edited = await showDialog<String>(
       context: context,
-      builder: (_) => _EditCaptionDialog(text: _cues[index].text),
+      builder: (_) => EditCaptionDialog(text: _cues[index].text),
     );
     if (edited == null || !mounted || edited == _cues[index].text) return;
     final cue = _cues[index];
@@ -614,42 +615,4 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
       ),
     );
   }
-}
-
-class _EditCaptionDialog extends StatefulWidget {
-  const _EditCaptionDialog({required this.text});
-  final String text;
-
-  @override
-  State<_EditCaptionDialog> createState() => _EditCaptionDialogState();
-}
-
-class _EditCaptionDialogState extends State<_EditCaptionDialog> {
-  late final _controller = TextEditingController(text: widget.text);
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('Corrigir legenda'),
-    content: TextField(
-      controller: _controller, autofocus: true, minLines: 1, maxLines: 4,
-      textCapitalization: TextCapitalization.sentences,
-      decoration: const InputDecoration(border: OutlineInputBorder()),
-    ),
-    actions: [
-      TextButton(onPressed: () => Navigator.pop(context, ''), child: const Text('Apagar')),
-      TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancelar')),
-      // Uma linha em branco no meio quebraria o arquivo de legenda.
-      FilledButton(
-        onPressed: () => Navigator.pop(context,
-          _controller.text.split('\n').map((line) => line.trim()).where((line) => line.isNotEmpty).join('\n')),
-        child: const Text('Salvar'),
-      ),
-    ],
-  );
 }
