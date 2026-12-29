@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../services/app_updater.dart';
 import '../services/gemini.dart';
 import '../studio/palette.dart';
+import '../widgets/backup_card.dart';
 
 /// Os ajustes do app: a chave do Gemini de cada pessoa e o que ele pode receber.
 class SettingsPage extends StatefulWidget {
@@ -142,6 +143,8 @@ class _SettingsPageState extends State<SettingsPage> {
             SizedBox(height: 14),
             _Fact(Icons.check_circle_outline, 'Sem chave, todo o resto funciona igual.'),
           ]),
+          const SizedBox(height: 14),
+          const BackupCard(),
           const SizedBox(height: 14),
           Material(color: Palette.surface, borderRadius: BorderRadius.circular(18), clipBehavior: Clip.antiAlias,
             child: ListTile(leading: const Icon(Icons.info_outline), title: const Text('Sobre o app'),
