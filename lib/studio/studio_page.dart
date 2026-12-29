@@ -10,6 +10,8 @@ import 'package:video_player/video_player.dart';
 
 import '../widgets/edit_caption_dialog.dart';
 import '../widgets/video_preview.dart';
+import 'effect_pack.dart';
+import 'effects_panel.dart';
 import 'palette.dart';
 import 'studio_controller.dart';
 import 'studio_ears.dart';
@@ -48,12 +50,12 @@ class PhonePicker extends StudioPicker {
 /// A tela de arquivos do Android abre no último lugar usado, que pode não ter o que a pessoa procura.
 const picturesHint = 'Não achou seus vídeos? Na tela de arquivos, toque nos três risquinhos no alto e escolha “Vídeos” ou “Imagens”.';
 
-enum _Panel { none, cut, caption, volume, place, format }
+enum _Panel { none, cut, caption, effects, volume, place, format }
 
 /// O editor: a prévia em cima, a linha do tempo no meio e os botões embaixo.
 class StudioPage extends StatefulWidget {
   const StudioPage({super.key, required this.files, required this.title, this.onRenamed, this.picked = const [],
-    this.picker = const PhonePicker(), this.ears});
+    this.picker = const PhonePicker(), this.ears, this.effects});
   final StudioFiles files;
   final String title;
   final Future<void> Function(String title)? onRenamed;
@@ -62,6 +64,7 @@ class StudioPage extends StatefulWidget {
   final List<PickedFile> picked;
   final StudioPicker picker;
   final StudioEars? ears;
+  final EffectPack? effects;
 
   @override
   State<StudioPage> createState() => _StudioPageState();
@@ -69,6 +72,8 @@ class StudioPage extends StatefulWidget {
 
 class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, WidgetsBindingObserver {
   late final StudioController _c = StudioController(widget.files, this, ears: widget.ears);
+  late final EffectPack _effects = widget.effects ?? EffectPack();
+  String _effectKind = EffectsPanel.categories.first;
   late String _title = widget.title;
   _Panel _panel = _Panel.none;
 
@@ -93,6 +98,7 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _hush?.cancel();
+    _effects.dispose();
     _c.dispose();
     super.dispose();
   }
@@ -274,7 +280,8 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
                     if (_said case final text?) _Said(text),
                   ])))),
                 _Transport(controller: _c, onFullscreen: _fullscreen),
-                SizedBox(height: timeline + 96, child: _bottom(timeline)),
+                SizedBox(height: _panel == _Panel.effects && _c.job == null
+                    ? max(timeline + 96, min(432, constraints.maxHeight * 0.55)) : timeline + 96, child: _bottom(timeline)),
               ]));
             })),
     )));
@@ -317,6 +324,13 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
         return items.isEmpty ? null : CutPanel(controller: _c, items: items, onClose: _close, onTell: _tell);
       case _Panel.caption:
         return CaptionPanel(controller: _c, onClose: _close, onTell: _tell);
+      case _Panel.effects:
+        return EffectsPanel(pack: _effects, category: _effectKind, onClose: _close, onListen: _c.player.pause,
+          onCategory: (name) => setState(() => _effectKind = name),
+          onPlace: (effect) {
+            _close();
+            unawaited(_tell(_c.addEffect(effect, _effects.take)));
+          });
       case _Panel.format:
         return FormatPanel(controller: _c, onClose: _close);
       case _Panel.volume:
@@ -348,10 +362,10 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
       return [
         _Tool(Icons.content_cut, 'Corte automático', () => _cut(null), strong: true),
         _Tool(Icons.subtitles_outlined, 'Legenda', () => _open(_Panel.caption)),
+        _Tool(Icons.graphic_eq, 'Efeitos sonoros', () => _open(_Panel.effects)),
         _Tool(Icons.library_music_outlined, 'Música ou voz', _addSound),
         _Tool(Icons.layers_outlined, 'Camada', _addLayer),
         _Tool(Icons.aspect_ratio, 'Formato', () => _open(_Panel.format)),
-        _Tool(Icons.auto_fix_high, 'Efeito (em breve)', () => _say('Os efeitos sonoros chegam numa próxima versão.'), off: true),
       ];
     }
     final media = _c.project.mediaOf(item);
@@ -362,6 +376,8 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
         _Tool(Icons.content_cut, 'Cortar narração', () => _cut(item.id), strong: true),
         _Tool(Icons.subtitles_outlined, 'Legenda desta voz', () => _open(_Panel.caption)),
       ],
+      if (item is SoundItem && item.effect)
+        _Tool(Icons.graphic_eq, 'Outro efeito', () => _open(_Panel.effects), strong: true),
       if (item is MainClip && media.hasSound)
         _Tool(Icons.content_cut, 'Corte automático', () => _cut(item.id), strong: true),
       if (item is LayerItem)
@@ -415,16 +431,15 @@ class _NameDialogState extends State<_NameDialog> {
 }
 
 class _Tool extends StatelessWidget {
-  const _Tool(this.icon, this.label, this.onTap, {this.strong = false, this.off = false});
+  const _Tool(this.icon, this.label, this.onTap, {this.strong = false});
   final IconData icon;
   final String label;
   final VoidCallback onTap;
   final bool strong;
-  final bool off;
 
   @override
   Widget build(BuildContext context) => Semantics(button: true, label: label, excludeSemantics: true, onTap: onTap,
-    child: InkWell(onTap: onTap, borderRadius: BorderRadius.circular(12), child: Opacity(opacity: off ? 0.45 : 1,
+    child: InkWell(onTap: onTap, borderRadius: BorderRadius.circular(12),
       child: SizedBox(width: 74, height: 80, child: Column(children: [
         Container(width: 46, height: 38, decoration: BoxDecoration(color: strong ? Palette.red : Palette.surface,
           borderRadius: BorderRadius.circular(12)), child: Icon(icon, size: 22, color: Colors.white)),
@@ -432,7 +447,7 @@ class _Tool extends StatelessWidget {
         Text(label, textAlign: TextAlign.center, maxLines: 2, overflow: TextOverflow.ellipsis,
           textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.15),
           style: const TextStyle(fontSize: 11, height: 1.15, fontWeight: FontWeight.w600)),
-      ])))));
+      ]))));
 }
 
 /// 1:07

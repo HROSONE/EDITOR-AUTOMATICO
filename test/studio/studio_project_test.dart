@@ -85,9 +85,19 @@ void main() {
     expect(project.copyWith(sounds: [sound(voice: true)]).duration, ms(10000));
   });
 
+  test('o efeito sonoro não estica o vídeo e acompanha a cena quando ela é cortada', () {
+    SoundItem at(String id, int start, {required bool effect}) =>
+        SoundItem(id: id, media: 'n', keep: [range(0, 4000)], start: ms(start), voice: false, effect: effect);
+    final loud = project.copyWith(sounds: [at('m', 5500, effect: false), at('e', 5500, effect: true)]);
+    expect(loud.duration, ms(7000));
+    final cut = loud.replacing('b', [loud.clips[1].withKeep(heard.timeline.keepRanges)]);
+    expect([for (final sound in cut.sounds) sound.start], [ms(5500), ms(4500)]);
+  });
+
   test('guarda e lê igual', () {
     final full = project.copyWith(format: CanvasFormat.quadrado, captions: true, sounds: [
-      SoundItem(id: 's', media: 'n', keep: [range(0, 4000)], start: ms(6000), voice: true, volume: 0.4)]);
+      SoundItem(id: 's', media: 'n', keep: [range(0, 4000)], start: ms(6000), voice: true, volume: 0.4),
+      SoundItem(id: 'e', media: 'n', keep: [range(0, 400)], start: ms(900), voice: false, effect: true)]);
     final text = jsonEncode(full.toJson());
     expect(jsonEncode(StudioProject.fromJson(jsonDecode(text) as Map<String, dynamic>).toJson()), text);
   });

@@ -119,20 +119,24 @@ abstract class FloatingItem extends StudioItem {
   Map<String, Object?> toJson() => {...super.toJson(), 'startMs': start.inMilliseconds};
 }
 
-/// Uma narração ou uma música.
+/// Uma narração, uma música ou um efeito sonoro.
 class SoundItem extends FloatingItem {
   const SoundItem({required super.id, required super.media, required super.keep, required super.start,
-    super.volume = 1, required this.voice});
+    super.volume = 1, required this.voice, this.effect = false});
 
   factory SoundItem.fromJson(Map<String, dynamic> json) => SoundItem(
     id: json['id'] as String, media: json['media'] as String, keep: _ranges(json['keep']),
-    volume: (json['volume'] as num).toDouble(), start: _ms(json['startMs']), voice: json['voice'] == true);
+    volume: (json['volume'] as num).toDouble(), start: _ms(json['startMs']), voice: json['voice'] == true,
+    effect: json['effect'] == true);
 
   final bool voice;
 
+  /// Um som curto do pacote, que acompanha a cena onde foi colocado.
+  final bool effect;
+
   SoundItem copyWith({String? id, List<TimeRange>? keep, double? volume, Duration? start, bool? voice}) => SoundItem(
     id: id ?? this.id, media: media, keep: keep ?? this.keep, volume: volume ?? this.volume,
-    start: start ?? this.start, voice: voice ?? this.voice);
+    start: start ?? this.start, voice: voice ?? this.voice, effect: effect);
   @override
   SoundItem withKeep(List<TimeRange> keep) => copyWith(keep: keep);
   @override
@@ -142,7 +146,7 @@ class SoundItem extends FloatingItem {
   @override
   SoundItem withId(String id) => copyWith(id: id);
   @override
-  Map<String, Object?> toJson() => {...super.toJson(), 'voice': voice};
+  Map<String, Object?> toJson() => {...super.toJson(), 'voice': voice, if (effect) 'effect': true};
 }
 
 /// Um vídeo ou uma imagem por cima da faixa principal.
@@ -307,25 +311,22 @@ class StudioProject {
     return copyWith(sounds: swap(sounds), layers: swap(layers)).withClips(swap(clips));
   }
 
-  /// Troca a faixa principal, com as camadas indo atrás das cenas delas.
+  /// Troca a faixa principal, com as camadas e os efeitos indo atrás das cenas deles.
   StudioProject withClips(List<MainClip> clips) {
     final next = copyWith(clips: clips);
-    return next.copyWith(layers: next._followedLayers(this));
+    return next.copyWith(
+      layers: [for (final layer in layers) next._followed(this, layer) as LayerItem],
+      sounds: [for (final sound in sounds) sound.effect ? next._followed(this, sound) as SoundItem : sound]);
   }
 
-  /// Quando a faixa principal encolhe ou cresce, cada camada continua em cima da
-  /// mesma cena.
-  List<LayerItem> _followedLayers(StudioProject before) {
-    return [
-      for (final layer in layers)
-        if (before.clipAt(layer.start) case final under?)
-          if (placedClips.where((placed) => placed.clip.id == under.clip.id).firstOrNull case final now?)
-            layer.withStart(now.start + keptAt(now.clip.keep, sourceAt(under.clip.keep, layer.start - under.start)))
-          else
-            layer
-        else
-          layer,
-    ];
+  /// Quando a faixa principal encolhe ou cresce, cada camada e cada efeito
+  /// continua na mesma cena.
+  FloatingItem _followed(StudioProject before, FloatingItem item) {
+    final under = before.clipAt(item.start);
+    if (under == null) return item;
+    final now = placedClips.where((placed) => placed.clip.id == under.clip.id).firstOrNull;
+    if (now == null) return item;
+    return item.withStart(now.start + keptAt(now.clip.keep, sourceAt(under.clip.keep, item.start - under.start)));
   }
 
   /// O tamanho do vídeo pronto. O lado menor fica entre 720 e 1080.

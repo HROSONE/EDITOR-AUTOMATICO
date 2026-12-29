@@ -1,4 +1,6 @@
 import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:editor_automatico/services/caption_words.dart';
@@ -6,6 +8,8 @@ import 'package:editor_automatico/services/edit_timeline.dart';
 import 'package:editor_automatico/services/narration_service.dart';
 import 'package:editor_automatico/services/speech_engine.dart';
 import 'package:editor_automatico/services/transcription_models.dart';
+import 'package:editor_automatico/studio/effect_list.dart';
+import 'package:editor_automatico/studio/effect_pack.dart';
 import 'package:editor_automatico/studio/palette.dart';
 import 'package:editor_automatico/studio/studio_controller.dart';
 import 'package:editor_automatico/studio/studio_ears.dart';
@@ -127,12 +131,15 @@ void main() {
     addTearDown(tester.view.reset);
 
     final files = StudioFiles(Directory('${folder.path}/projeto'), HostMediaTools());
+    Directory('${folder.path}/efeitos').createSync();
+    File('efeitos/$effectPackFile').copySync('${folder.path}/efeitos/$effectPackFile');
     final ears = _Ears();
     final picker = _Picker();
     final key = GlobalKey();
     await tester.pumpWidget(RepaintBoundary(key: key, child: MaterialApp(
       debugShowCheckedModeBanner: false, theme: Palette.theme,
-      home: StudioPage(files: files, title: 'O espirro', picker: picker, ears: ears, picked: [first, second, photo]))));
+      home: StudioPage(files: files, title: 'O espirro', picker: picker, ears: ears,
+        effects: EffectPack(directory: Directory('${folder.path}/efeitos')), picked: [first, second, photo]))));
 
     StudioController c() => tester.widget<StudioStage>(find.byType(StudioStage)).controller;
     Future<void> settle([int times = 6]) async {
@@ -295,6 +302,40 @@ void main() {
     await until(() => c().project.sounds.length == 2 && c().job == null);
     expect(c().project.sounds.last.volume, lessThan(0.5));
     expect(c().project.sounds.last.end, c().project.duration);
+
+    // Dois efeitos: escuta, põe na hora do risco branco, e o mesmo som de novo.
+    c().player.seek(ms(3000));
+    c().select(null);
+    await settle(2);
+    await tester.tap(find.text('Efeitos sonoros'));
+    await until(() => find.byTooltip('Escutar Rápido').evaluate().isNotEmpty && find.textContaining('Baixando').evaluate().isEmpty);
+    await draw('h1-efeitos');
+    await tester.tap(find.byTooltip('Escutar Rápido'));
+    await settle(4);
+    await tester.tap(find.text('Soco'));
+    await settle(3);
+    expect(find.text('Curto e leve'), findsNothing);
+    final punch = soundEffects.firstWhere((effect) => effect.category == 'Soco');
+    await tester.tap(find.text('Pôr aqui').first);
+    await until(() => c().project.sounds.length == 3 && c().job == null);
+    final effect = c().project.sounds.last;
+    expect((effect.effect, effect.voice, effect.start, effect.volume), (true, false, ms(3000), 1));
+    expect(c().project.mediaOf(effect).name, 'Soco: ${punch.name}');
+    expect(c().selected?.id, effect.id);
+    await draw('h2-efeito-colocado');
+    c().player.seek(c().project.duration);
+    await settle(2);
+    await tester.tap(find.text('Outro efeito'));
+    await settle(3);
+    // Volta no mesmo tipo.
+    expect(find.text(punch.name), findsOneWidget);
+    await tester.tap(find.text('Pôr aqui').first);
+    await until(() => c().project.sounds.length == 4 && c().job == null);
+    expect(c().project.sounds.last.media, effect.media);
+    expect(c().project.sounds.last.end, c().project.duration);
+    await tester.tap(find.byTooltip('Desfazer'));
+    await settle(2);
+    expect(c().project.sounds.length, 3);
     c().player.seek(ms(4800));
     c().select(null);
     await draw('h-tudo-junto');
@@ -307,6 +348,8 @@ void main() {
     await tester.tap(find.text('Pronto'));
     c().select(null);
     await settle(2);
+    await tester.drag(find.text('Música ou voz'), const Offset(-320, 0));
+    await settle(3);
     await tester.tap(find.text('Formato'));
     await settle(3);
     await draw('k-formato');
@@ -317,13 +360,19 @@ void main() {
     await settle(12);
     final saved = await tester.runAsync(files.load);
     expect(saved!.layers.length, 1);
-    expect(saved.sounds.length, 2);
+    expect([for (final sound in saved.sounds) sound.effect], [false, false, true]);
     await tester.tap(find.text('Salvar vídeo'));
     await until(() => find.text('Vídeo pronto').evaluate().isNotEmpty);
     final done = File('${files.folder.path}/pronto/O espirro.mp4');
     expect(done.existsSync(), isTrue);
     final info = await tester.runAsync(() => HostMediaTools().probe(done.path));
     expect(double.parse('${(info!['format'] as Map)['duration']}'), closeTo(10, 0.1));
+    // O soco sai no vídeo, na hora em que foi posto.
+    final heard = (await tester.runAsync(() => Process.run('ffmpeg', ['-v', 'error', '-i', done.path, '-ac', '1', '-ar', '16000',
+      '-f', 's16le', '-'], stdoutEncoding: null)))!.stdout as List<int>;
+    final wave = Int16List.sublistView(Uint8List.fromList(heard));
+    int loudest(int from, int to) => wave.sublist(from * 16, to * 16).fold(0, (top, value) => max(top, value.abs()));
+    expect(loudest(3000, 3300), greaterThan(loudest(2700, 2950) * 1.3));
 
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 10));
