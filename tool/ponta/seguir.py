@@ -1,6 +1,6 @@
 """Velocidade e seguir o personagem, como uma pessoa faria."""
 import os
-exec(open(os.path.join(os.path.dirname(__file__), 'trazer.py')).read().split("adb('root')")[0])
+exec(open(os.path.join(os.path.dirname(__file__), 'trazer.py')).read().split("\nadb('root')")[0])
 part = 'seguir'
 def fatal():
     log = adb('logcat', '-d').splitlines()

@@ -1,6 +1,6 @@
 """O texto do estilo, com o Gemini de mentira que lê o texto e responde um plano diferente para cada um."""
 import os
-exec(open(os.path.join(os.path.dirname(__file__), 'seguir.py')).read().split("adb('root')")[0].replace('__file__', repr(__file__)))
+exec(open(os.path.join(os.path.dirname(__file__), 'seguir.py')).read().split("\nadb('root')")[0].replace('__file__', repr(__file__)))
 part = 'estilo'
 def field(p, text, at=0):
     sh('rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml'); x = sh('cat /sdcard/ui.xml')
