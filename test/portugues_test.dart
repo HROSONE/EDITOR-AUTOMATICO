@@ -5,6 +5,7 @@ import 'package:editor_automatico/pages/settings_page.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   testWidgets('a janela sobre o app e o menu de colar aparecem em português', (tester) async {
@@ -12,6 +13,7 @@ void main() {
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       const MethodChannel('plugins.flutter.io/path_provider'), (_) async => folder.path);
     addTearDown(() => folder.deleteSync(recursive: true));
+    SharedPreferences.setMockInitialValues({});
     tester.view.physicalSize = const Size(1080, 5200);
     tester.view.devicePixelRatio = 2.6;
     addTearDown(tester.view.reset);

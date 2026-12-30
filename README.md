@@ -2,7 +2,7 @@
 
 Aplicativo Flutter Android-first para editar vídeos e narrações com processamento local.
 
-## Estado atual — versão 0.14.0
+## Estado atual — versão 0.16.0
 
 - Tela inicial com “Criar vídeo” e “Só áudio”, e os projetos em quadradinhos com capa e duração (`pages/home_page.dart`, `project_covers.dart`). Projetos de versões anteriores abrem nas telas antigas, sem mudança.
 - Editor com linha do tempo (`lib/studio/`): vários vídeos e fotos em fila, narração e música embaixo, vídeos e imagens por cima, dividir, aparar pela borda, trocar de lugar, volume, formato da tela, desfazer e refazer. Tudo fica em `studio.json`, e nada mexe nos arquivos originais.
@@ -35,6 +35,7 @@ Aplicativo Flutter Android-first para editar vídeos e narrações com processam
 - Em Ajustes, cada pessoa pode pôr a própria chave do Gemini, do Google. Com ela, o Gemini escuta a fala no lugar do Whisper e olha fotos do vídeo para dizer onde dar o zoom. Sem ela, o resto funciona igual, e se o Gemini falhar o celular faz o trabalho.
 - Também em Ajustes, cada pessoa escreve como são os vídeos dela. No “Montar tudo”, o Gemini lê esse texto e a fala por escrito, com as palavras numeradas, e devolve um plano: o que tirar, o ritmo dos cortes, os movimentos e as transições. O app confere o plano, só corta entre palavras, e cada trecho tirado pode voltar.
 - Cada vídeo tem a sua velocidade, de 0,25 a 4 vezes, com a voz no tom normal.
+- “Seguir”, ao tocar num vídeo: a pessoa põe um círculo em quem quer seguir, e o enquadramento acompanha, com a aproximação que ela escolher e sem mostrar beirada preta. Tudo no celular (`tracker.dart`, `follow.dart`). Quando perde de vista ou a cena muda, ele para ali e diz até onde foi. Vai melhor com alguém de perto; gente pequena, longe ou que cruza com outra parecida pode se perder.
 - “Só áudio” e “Música ou voz” gravam a narração no próprio app (`pages/record_page.dart`, `android_config/VoiceRecorder.kt`): dá para pausar, continuar, ouvir e gravar de novo. A voz vai direto para o arquivo, então o que já foi falado não se perde se o app fechar.
 - Em Ajustes, “Guardar os projetos” põe tudo num arquivo só em Downloads (um .tar comum), que fica no celular mesmo se o app for removido, e “Trazer de volta” recupera os projetos que não estão no app. A chave do Gemini não vai junto.
 - Exportação e compartilhamento do SRT.
