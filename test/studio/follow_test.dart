@@ -106,6 +106,32 @@ void main() {
     expect(still.screenOf(const Offset(0.4, 0.55), ms(1000)).distance, lessThan(1e-6));
   });
 
+  test('nenhum quadro do vídeo salvo usa o enquadramento do outro lado do corte', () {
+    final files = StudioFiles(Directory.systemTemp, HostMediaTools());
+    for (final speed in [1.0, 1.5, 2.0, 0.5]) {
+      final keep = [for (var i = 0; i < 12; i++) range(i * 800 + i * 7, i * 800 + i * 7 + 431 + i * 3)];
+      final clip = MainClip(id: 'a', media: 'm', keep: keep, speed: speed, follows: [walk(0, 9600, zoom: 2)]);
+      final render = StudioRender(projectOf(clip), files);
+      final motion = motionOf(render.project).single;
+      var checked = 0;
+      for (final part in render.parts) {
+        final poses = render.posesOf(part);
+        final sources = [for (final run in render.runs(clip.shown, part.start, part.from, part.to))
+          for (var i = 0; i < run.count; i++) run.from + i];
+        expect(poses.length, sources.length);
+        for (final (n, pose) in poses.indexed) {
+          // A mesma hora do arquivo, sem corte nenhum.
+          final source = Duration(microseconds: (sources[n] / 30 * speed * 1e6).round());
+          final want = motionOf(projectOf(MainClip(id: 'a', media: 'm', keep: [range(0, 9600)], follows: clip.follows)))
+            .single.poseAt(source);
+          expect((Offset(pose.x, pose.y) - Offset(want.x, want.y)).distance, lessThan(0.05 * speed), reason: '$speed quadro ${part.from + n}');
+          checked++;
+        }
+      }
+      expect(checked, render.frameAt(motion.duration));
+    }
+  });
+
   if (!HostMediaTools.available) return;
   group('num vídeo de verdade', () {
     late Directory folder;
@@ -152,7 +178,7 @@ void main() {
         }
 
         final project = StudioProject(media: {media.id: media}, format: CanvasFormat.emPe, clips: [
-          MainClip(id: 'a', media: media.id, keep: [range(1000, 3000), range(3500, 6000)], follows: [found])]);
+          MainClip(id: 'a', media: media.id, keep: [range(1000, 2981), range(3500, 6000)], follows: [found])]);
         final motion = motionOf(project).single;
         final out = await StudioRender(project, files).render(File('${folder.path}/s.mp4'), onProgress: (_) {});
         const width = 180;
@@ -160,8 +186,9 @@ void main() {
         final raw = Process.runSync('ffmpeg', ['-v', 'error', '-i', out.path, '-vf', 'scale=$width:$height:flags=area',
           '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], stdoutEncoding: null).stdout as List<int>;
         final frame = width * height;
-        expect(raw.length ~/ frame, 135);
-        for (var n = 0; n < 135; n += 7) {
+        final frames = raw.length ~/ frame;
+        expect(frames, 134);
+        for (var n = 0; n < frames; n += n > 55 && n < 63 ? 1 : 7) {
           var x = 0.0, y = 0.0, count = 0, black = 0;
           for (var i = 0; i < frame; i++) {
             final value = raw[n * frame + i];
@@ -171,7 +198,8 @@ void main() {
             y += i ~/ width + 0.5;
             count++;
           }
-          final at = ms((n * 1000 / 30).round());
+          // O quadro 59 já é do outro lado do corte, que fica 14 ms depois dele.
+          final at = ms(n == 59 ? 1981 : (n * 1000 / 30).round());
           final t = motion.clip.sourceOf(at).inMicroseconds / 1e6;
           final want = motion.screenOf(Offset(left(t), top(t)), at);
           expect(black, 0, reason: '$size quadro $n');
