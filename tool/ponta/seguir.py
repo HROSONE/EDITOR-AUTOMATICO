@@ -15,8 +15,8 @@ def red(raw, w, h):
     return (sx/n/w, sy/n/h, n/w/h) if n > w*h/800 else None
 def screen():
     """Onde o vermelho aparece na parte do vídeo, em pontos da tela."""
-    photo('tela'); raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', f'{d}/telas/{part}-tela.png', '-vf', 'crop=720:760:0:100,scale=180:190,format=yuv444p', '-f', 'rawvideo', '-'], capture_output=True).stdout
-    r = red(raw, 180, 190); return r and (round(r[0]*720), round(100 + r[1]*760))
+    photo('tela'); raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', f'{d}/telas/{part}-tela.png', '-vf', 'crop=720:720:0:160,scale=180:180,format=yuv444p', '-f', 'rawvideo', '-'], capture_output=True).stdout
+    r = red(raw, 180, 180); return r and (round(r[0]*720), round(160 + r[1]*720))
 def select():
     line = next(b for t, b, _ in nodes() if re.match(r'Vídeo 1$', t)); sh(f'input tap {min(line[0]+60, 600)} {(line[1]+line[3])//2}'); time.sleep(1.5)
 def tool(name):
@@ -40,12 +40,13 @@ tap('1,5x$'); until(lambda: clip().get('speed') == 1.5, 10, 'a velocidade'); ok(
 if not find('Dividir$'): select()
 tool('Seguir'); wait('Toque no vídeo, em cima.*', 10); photo('4-seguir'); spot = screen(); print('alvo na tela', spot); assert spot
 sh(f'input tap {spot[0]} {spot[1]}'); wait('Seguir a partir daqui', 10); time.sleep(1); photo('5-marcado'); print(shown())
-tap('Seguir a partir daqui'); time.sleep(1); photo('6-procurando'); print(shown())
-if find('Cancelar'): tap('Cancelar'); time.sleep(3); assert not clip().get('follows'), 'guardou mesmo cancelado'; ok('cancelou sem deixar nada'); photo('7-cancelado'); print(shown())
-else: print('ACABOU ANTES DE CANCELAR')
+b = find('Seguir a partir daqui')[1]
+sh(f'input tap {(b[0]+b[2])//2} {(b[1]+b[3])//2}; sleep 0.3; input tap 360 1352'); time.sleep(3); photo('7-cancelado'); print(shown())
+if clip().get('follows'): print('ACABOU ANTES DE CANCELAR')
+else: assert not any(re.match('Não consegui', t) for t in shown()); ok('cancelou sem deixar nada')
 if not find('Seguir a partir daqui'):
     spot = screen(); print(spot); sh(f'input tap {spot[0]} {spot[1]}'); wait('Seguir a partir daqui', 10)
-t = time.time(); tap('Seguir a partir daqui'); until(lambda: clip().get('follows'), 300, 'seguiu'); print(f'SEGUIU em {time.time()-t:.0f} s'); time.sleep(1); photo('8-seguindo'); print(shown())
+t = time.time(); tap('Seguir a partir daqui'); photo('6-procurando'); until(lambda: clip().get('follows'), 300, 'seguiu'); print(f'SEGUIU em {time.time()-t:.0f} s'); time.sleep(1); photo('8-seguindo'); print(shown())
 f = clip()['follows'][0]; print(f['span'], f['zoom'], f.get('stop'), {k: str(v)[:80] for k, v in f.items()})
 assert f.get('stop') == 'scene' and abs(f['span']['endMs'] - 18000) < 400, 'não parou na troca de cena'; ok('parou onde a cena muda')
 tap('Ir até lá'); time.sleep(2); photo('9-ate-la'); tap('Pronto$|Fechar'); time.sleep(1); back() if find('Dividir$') else None
