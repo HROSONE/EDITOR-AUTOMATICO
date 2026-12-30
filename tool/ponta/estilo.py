@@ -5,7 +5,7 @@ part = 'estilo'
 def field(p, text, at=0):
     sh('rm -f /sdcard/ui.xml; uiautomator dump /sdcard/ui.xml'); x = sh('cat /sdcard/ui.xml')
     boxes = re.findall(r'<node [^>]*class="android.widget.EditText"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', x); print('campos', boxes); b = list(map(int, boxes[at]))
-    sh(f'input tap {b[0]+60} {b[1]+40 if at else (b[1]+b[3])//2}'); time.sleep(2); sh('input keyevent 123; ' + 'input keyevent 67; ' * 120); sh("input text '" + text.replace(' ', '%s') + "'"); time.sleep(1.5)
+    sh(f'input tap {b[0]+60} {(b[1]+b[3])//2}'); time.sleep(2); sh('input keyevent 123; ' + 'input keyevent 67; ' * 120); sh("input text '" + text.replace(' ', '%s') + "'"); time.sleep(1.5)
     photo(p); back() if 'mInputShown=true' in sh('dumpsys input_method') else None
 adb('root'); time.sleep(3); adb('wait-for-device')
 sh('wm size 720x1560'); sh('wm density 280'); time.sleep(20)
@@ -18,7 +18,7 @@ def style(text, name):
     if name == 'rapido': field('0-chave', 'chave-de-teste-1234'); tap('Salvar chave', scroll=True); wait('.*Chave salva e funcionando', 30)
     sh('input swipe 360 900 360 500 500'); time.sleep(1); photo(f'1-{name}-antes'); field(f'2-{name}', text, -1); back(); wait('.*Compartilhar app', 30)
     tap('Vídeo de .*|cena .*'); wait('Salvar vídeo', 60); time.sleep(4); tap('Montar ou cortar'); tap('Montar tudo'); time.sleep(1); photo(f'3-{name}-lista'); print(shown())
-    old = clip(); tap('Montar meu vídeo'); time.sleep(1.5)
+    assert not find('Seguir o meu estilo.*Toque para escrever.*'), 'o texto não entrou'; old = clip(); tap('Montar meu vídeo'); time.sleep(1.5)
     for q in ('escutar', 'enxergar', 'seguir o seu estilo'):
         for _ in range(8):
             if find(f'Usar o Gemini para {q}'): photo(f'4-{name}-{q[:6].strip()}'); print(shown()); tap('Usar o Gemini$'); break
