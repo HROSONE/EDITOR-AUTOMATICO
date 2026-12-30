@@ -19,11 +19,12 @@ def style(text, name):
     sh('input swipe 360 900 360 500 500'); time.sleep(1); photo(f'1-{name}-antes'); field(f'2-{name}', text, -1); back(); wait('.*Compartilhar app', 30)
     tap('Vídeo de .*|cena .*'); wait('Salvar vídeo', 60); time.sleep(4); tap('Montar ou cortar'); tap('Montar tudo'); time.sleep(1); photo(f'3-{name}-lista'); print(shown())
     assert not find('Seguir o meu estilo.*Toque para escrever.*'), 'o texto não entrou'; old = clip(); tap('Montar meu vídeo'); time.sleep(1.5)
-    for q in ('escutar', 'enxergar', 'seguir o seu estilo'):
-        for _ in range(8):
-            if find(f'Usar o Gemini para {q}'): photo(f'4-{name}-{q[:6].strip()}'); print(shown()); tap('Usar o Gemini$'); break
-            if name != 'rapido': break
-            time.sleep(1)
+    asked = set(); since = time.time()
+    while name == 'rapido' and len(asked) < 3 and time.time() - since < 60:
+        q = find('Usar o Gemini para .*')
+        if not q or q[0] in asked: time.sleep(1); continue
+        asked.add(q[0]); photo(f'4-{name}-{len(asked)}'); print(q[0]); tap('Usar o Gemini$'); time.sleep(1.5)
+    print('avisos', asked)
     until(lambda: clip() != old and not find('Cancelar'), 240, 'montou'); time.sleep(3); photo(f'5-{name}-montado'); print(shown())
     p = studio(); c = p['clips'][0]; print(name, length(c['keep']), len(c['keep']), 'pedaços', [(m['kind'], m['span']['startMs']) for m in c.get('moves', [])]); return p
 a = style('Meus videos sao rapidos e agitados. Tire a enrolacao.', 'rapido')
