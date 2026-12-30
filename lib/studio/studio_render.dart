@@ -133,6 +133,29 @@ class StudioRender {
     return result;
   }
 
+  /// A posição da imagem em cada quadro de [part]. O primeiro quadro depois de um
+  /// corte pode cair um triz antes dele: ali vale a hora do corte, que é de onde a
+  /// imagem saiu. Sem isso, quem segue um personagem dava um pulo de um quadro.
+  List<Pose> posesOf(RenderPart part) {
+    final motion = part.motion!;
+    final cuts = <(int, Duration)>[];
+    var at = Duration.zero;
+    for (final range in motion.clip.shown) {
+      cuts.add((frameAt(part.start + at), at));
+      at += range.duration;
+    }
+    final poses = <Pose>[];
+    var piece = 0;
+    for (var frame = part.from; frame < part.to; frame++) {
+      while (piece + 1 < cuts.length && cuts[piece + 1].$1 <= frame) {
+        piece++;
+      }
+      final time = Duration(microseconds: (frame * Duration.microsecondsPerSecond / rate.value).round()) - part.start;
+      poses.add(motion.poseAt(piece < cuts.length && time < cuts[piece].$2 ? cuts[piece].$2 : time));
+    }
+    return poses;
+  }
+
   int _joinFrames(ClipMotion motion) => frameAt(motion.joinLength);
 
   /// A imagem que se mexe: o tamanho e o lugar dela em cada quadro, por cima do
@@ -143,10 +166,7 @@ class StudioRender {
     final fps = rate.expression;
     final media = project.mediaOf(motion.clip);
     final fitted = motion.fitted * canvas.width;
-    final poses = [
-      for (var frame = part.from; frame < part.to; frame++)
-        motion.poseAt(Duration(microseconds: (frame * Duration.microsecondsPerSecond / rate.value).round()) - part.start),
-    ];
+    final poses = posesOf(part);
     // O giro precisa de imagem além das beiradas da tela.
     var across = 1.0, down = 1.0;
     for (final pose in poses) {
