@@ -25,7 +25,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        parte: [seguir]
+        parte: [trazer]
+        vez: [1, 2, 3]
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
