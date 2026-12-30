@@ -1,5 +1,5 @@
 """Velocidade e seguir o personagem, como uma pessoa faria."""
-import os
+import math, os
 exec(open(os.path.join(os.path.dirname(__file__), 'trazer.py')).read().split("\nadb('root')")[0])
 part = 'seguir'
 def fatal():
@@ -59,14 +59,27 @@ file = export(); want = length(p['keep']) / 1.5; got = seconds(file) * 1000; pri
 raw = subprocess.run(['ffmpeg', '-v', 'error', '-i', file, '-vf', 'scale=90:160:flags=area,format=yuv444p', '-f', 'rawvideo', '-'], capture_output=True).stdout
 size = 90*160*3; far = []; dark = []; last = None; jump = 0; seen = 0
 end = next((sum(r['endMs']-r['startMs'] for r in p['keep'][:i]) + max(0, min(18000, k['endMs'])-k['startMs']) for i, k in enumerate(p['keep']) if k['endMs'] >= 18000), length(p['keep'])) / 1.5
+def sources(at):
+    # As horas do arquivo que podem estar neste quadro: a certa e as de um quadro para cada lado.
+    out = []
+    for t in (at - 34, at, at + 34):
+        left = max(0, t) * 1.5
+        for k in p['keep']:
+            long = k['endMs'] - k['startMs']
+            if left < long: out.append((k['startMs'] + left)/1000); break
+            left -= long
+    return out
 for n in range(len(raw)//size):
     q = raw[n*size:(n+1)*size]; at = n*1000/30
     if min(max(q[x:90*160:90]) for x in (0, 89)) < 40 or min(max(q[y*90:(y+1)*90]) for y in (0, 159)) < 40: dark.append(n)
     if at > end - 150: continue
     r = red(q, 90, 160); seen += bool(r)
     if not r: far.append((n, None)); continue
-    if at > 900 and (abs(r[0]-.5) > .14 or abs(r[1]-.5) > .12): far.append((n, round(r[0], 2), round(r[1], 2)))
+    # Perto da beirada ele não cabe no meio: vale o mais perto do meio que não mostra preto.
+    best = lambda v: (v - min(max(v, 1/3), 2/3)) * 1.5 + .5
+    wants = [(best((360 + 210*math.sin(s*1.1))/720), best((580 + 130*math.sin(s*.7))/1280)) for s in sources(at)]
+    if at > 900 and min(max(abs(r[0]-x), abs(r[1]-y)) for x, y in wants) > .1: far.append((n, round(r[0], 2), round(r[1], 2), [round(x, 2) for x, _ in wants]))
 print('quadros', len(raw)//size, 'com o alvo', seen, 'fora do meio', len(far), far[:20], 'beirada preta', dark[:20])
 for i, at in enumerate([.05, .3, .6, .95]): subprocess.run(['ffmpeg', '-v', 'error', '-y', '-ss', f'{got*at/1000:.2f}', '-i', file, '-frames:v', '1', f'{d}/telas/seguir-quadro{i}.png'])
-assert not dark, 'beirada preta'; assert len(far) < seen * .05, 'o alvo saiu do meio'; ok('no vídeo salvo o alvo fica no meio, sem beirada preta')
+assert not dark, 'beirada preta'; assert not far, 'o alvo saiu do meio'; ok('no vídeo salvo o alvo fica onde deve em todos os quadros, sem beirada preta')
 assert not fatal(); print('TUDO CERTO')
