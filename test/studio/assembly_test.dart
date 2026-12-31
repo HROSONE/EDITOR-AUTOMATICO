@@ -426,10 +426,12 @@ void main() {
     });
     tearDown(() => folder.deleteSync(recursive: true));
 
-    Future<void> settle(WidgetTester tester) async {
-      for (var i = 0; i < 12; i++) {
+    Future<void> settle(WidgetTester tester, {bool Function()? until}) async {
+      final limit = until == null ? 12 : 120;
+      for (var i = 0; i < limit; i++) {
         await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 15)));
         await tester.pump(const Duration(milliseconds: 60));
+        if (until != null && i >= 2 && until()) break;
       }
     }
     void saveKey({bool? sound, bool? pictures, bool? style}) {
@@ -522,7 +524,7 @@ void main() {
       final result = await open(tester, (context) => askGemini(context, GeminiUse.style));
       expect(find.textContaining('por escrito'), findsWidgets);
       await tester.tap(find.text('Montar do jeito de sempre'));
-      await settle(tester);
+      await settle(tester, until: () => result() != 'aberta');
       expect(result(), isTrue);
       expect((jsonDecode(File('${folder.path}/no_backup/gemini.json').readAsStringSync()) as Map)['style'], isFalse);
       expect(await tester.runAsync(() => GeminiStylist().style), isNull);
@@ -537,11 +539,11 @@ void main() {
       expect(find.textContaining('vão para o Google'), findsOneWidget);
       expect(find.textContaining('Na chave grátis'), findsOneWidget);
       await tester.tapAt(const Offset(5, 5));
-      await settle(tester);
+      await settle(tester, until: () => result() != 'aberta');
       expect(result(), isFalse);
       result = await open(tester, show);
       await tester.tap(find.text('Sem enxergar o vídeo'));
-      await settle(tester);
+      await settle(tester, until: () => result() != 'aberta');
       expect(result(), isTrue);
       final saved = jsonDecode(File('${folder.path}/no_backup/gemini.json').readAsStringSync()) as Map;
       expect((saved['sound'], saved['pictures']), (true, false));
