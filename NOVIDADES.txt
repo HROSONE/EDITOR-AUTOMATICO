@@ -1,1 +1,1 @@
-A última palavra de cada frase não foge mais para outra legenda, e frases recomeçadas com um “E” na frente saem sozinhas. A voz que lia textos saiu do app.
+Agora o app usa o Gemini Helium e assiste ao vídeo em até 12 quadros por segundo para colocar efeitos sonoros em camadas no instante exato das cenas, já com o volume equilibrado.
