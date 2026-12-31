@@ -6,6 +6,7 @@ import 'package:editor_automatico/services/caption_fonts.dart';
 import 'package:editor_automatico/services/caption_look.dart';
 import 'package:editor_automatico/services/caption_words.dart';
 import 'package:editor_automatico/services/edit_timeline.dart';
+import 'package:editor_automatico/services/gallery.dart';
 import 'package:editor_automatico/services/narration_service.dart';
 import 'package:ffmpeg_kit_flutter_new_video/ffmpeg_kit.dart';
 import 'package:ffmpeg_kit_flutter_new_video/ffprobe_kit.dart';
@@ -141,5 +142,16 @@ void main() {
     expect(await player.position, greaterThan(const Duration(milliseconds: 200)));
     await player.dispose();
     expect((await NarrationService().load('teste_narracao'))?.toJson(), narration.toJson());
+  });
+
+  testWidgets('salva o vídeo exportado direto na Galeria do Android', (tester) async {
+    final folder = (await getTemporaryDirectory()).path;
+    final sample = File('$folder/para_galeria.mp4');
+    await ffmpeg('-y -f lavfi -i color=c=0x204060:s=360x640:r=30:d=1 -f lavfi -i sine=f=440:d=1 '
+        '-c:v mpeg4 -q:v 3 -c:a aac ${sample.path}');
+    final saved = await const PhoneGallery().saveVideo(sample, name: 'Teste Galeria');
+    expect(saved, isNotNull);
+    expect(saved!.place, 'Movies/Editor Automático');
+    expect(saved.name, endsWith('.mp4'));
   });
 }

@@ -82,7 +82,7 @@ enum _Panel { none, cut, caption, effects, volume, speed, follow, place, format,
 /// O editor: a prévia em cima, a linha do tempo no meio e os botões embaixo.
 class StudioPage extends StatefulWidget {
   const StudioPage({super.key, required this.files, required this.title, this.onRenamed, this.picked = const [],
-    this.picker = const PhonePicker(), this.ears, this.eyes, this.effects,
+    this.picker = const PhonePicker(), this.ears, this.eyes, this.effects, this.saveToDevice,
     this.microphone = const PhoneMicrophone()});
   final Microphone microphone;
   final StudioFiles files;
@@ -95,13 +95,15 @@ class StudioPage extends StatefulWidget {
   final StudioEars? ears;
   final StudioEyes? eyes;
   final EffectPack? effects;
+  final Future<SavedVideo?> Function(File file, String name)? saveToDevice;
 
   @override
   State<StudioPage> createState() => _StudioPageState();
 }
 
 class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, WidgetsBindingObserver {
-  late final StudioController _c = StudioController(widget.files, this, ears: widget.ears, eyes: widget.eyes);
+  late final StudioController _c = StudioController(widget.files, this, ears: widget.ears, eyes: widget.eyes,
+    saveToDevice: widget.saveToDevice);
   late final EffectPack _effects = widget.effects ?? EffectPack();
   String _effectKind = EffectsPanel.categories.first;
   late String _title = widget.title;
@@ -313,11 +315,14 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
     _c.select(null);
     _close();
     final name = _title.replaceAll(RegExp(r'[^\p{L}\p{N} _-]', unicode: true), '').trim();
-    final result = await _c.export(name.isEmpty ? 'video' : name);
+    final safeName = name.isEmpty ? 'video' : name;
+    final result = await _c.export(safeName);
     if (!mounted) return;
     final file = result.file;
     if (file == null) return _say(result.problem ?? 'Não deu certo.');
-    await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => _ResultPage(file: file, title: _title)));
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => _ResultPage(file: file, title: _title, saved: result.saved,
+        saveToDevice: () => _c.saveToDevice(file, safeName))));
   }
 
   Future<void> _leave() async {
@@ -687,11 +692,13 @@ class _Controls extends StatelessWidget {
   }
 }
 
-/// O vídeo pronto, para ver e mandar para onde quiser.
+/// O vídeo pronto, já salvo no celular, para ver e compartilhar.
 class _ResultPage extends StatefulWidget {
-  const _ResultPage({required this.file, required this.title});
+  const _ResultPage({required this.file, required this.title, this.saved, required this.saveToDevice});
   final File file;
   final String title;
+  final SavedVideo? saved;
+  final Future<SavedVideo?> Function() saveToDevice;
   @override
   State<_ResultPage> createState() => _ResultPageState();
 }
@@ -699,6 +706,8 @@ class _ResultPage extends StatefulWidget {
 class _ResultPageState extends State<_ResultPage> {
   late final _video = VideoPlayerController.file(widget.file);
   String? _size;
+  late SavedVideo? _saved = widget.saved;
+  bool _saving = false;
 
   @override
   void initState() {
@@ -723,6 +732,21 @@ class _ResultPageState extends State<_ResultPage> {
     super.dispose();
   }
 
+  Future<void> _saveAgain() async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    final saved = await widget.saveToDevice();
+    if (!mounted) return;
+    setState(() {
+      _saving = false;
+      _saved = saved;
+    });
+    if (saved == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Não consegui salvar direto no celular. Use Compartilhar para enviar o vídeo.')));
+    }
+  }
+
   Future<void> _share() async {
     unawaited(_video.pause());
     try {
@@ -733,18 +757,50 @@ class _ResultPageState extends State<_ResultPage> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Vídeo pronto')),
-    body: SafeArea(child: ListView(padding: const EdgeInsets.all(18), children: [
-      if (_video.value.isInitialized) VideoPreview(controller: _video)
-      else const SizedBox(height: 300, child: Center(child: CircularProgressIndicator())),
-      const SizedBox(height: 8),
-      Center(child: Text([widget.title, if (_size != null) _size!].join('  ·  '), style: const TextStyle(color: Palette.muted))),
-      const SizedBox(height: 14),
-      FilledButton.icon(onPressed: _share, icon: const Icon(Icons.share),
-        style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)), label: const Text('Salvar ou compartilhar')),
-      const SizedBox(height: 8),
-      TextButton(onPressed: () => Navigator.pop(context), child: const Text('Voltar para a edição')),
-    ])),
-  );
+  Widget build(BuildContext context) {
+    final saved = _saved;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Vídeo pronto')),
+      body: SafeArea(child: ListView(padding: const EdgeInsets.all(18), children: [
+        if (_video.value.isInitialized) VideoPreview(controller: _video)
+        else const SizedBox(height: 300, child: Center(child: CircularProgressIndicator())),
+        const SizedBox(height: 8),
+        Center(child: Text([widget.title, if (_size != null) _size!].join('  ·  '), style: const TextStyle(color: Palette.muted))),
+        const SizedBox(height: 14),
+        if (saved != null)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: BoxDecoration(color: Palette.surface, borderRadius: BorderRadius.circular(14)),
+            child: Row(children: [
+              const Icon(Icons.check_circle, color: Palette.voice, size: 22),
+              const SizedBox(width: 12),
+              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                const Text('Salvo na Galeria do celular', style: TextStyle(fontWeight: FontWeight.w700)),
+                const SizedBox(height: 2),
+                Text('${saved.place} · ${saved.name}', style: const TextStyle(fontSize: 12.5, color: Palette.muted)),
+              ])),
+            ]),
+          )
+        else
+          FilledButton.icon(
+            onPressed: _saving ? null : _saveAgain,
+            icon: _saving
+                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.download_outlined),
+            style: FilledButton.styleFrom(backgroundColor: Palette.red, foregroundColor: Colors.white,
+              minimumSize: const Size.fromHeight(50)),
+            label: Text(_saving ? 'Salvando no celular…' : 'Salvar no celular'),
+          ),
+        const SizedBox(height: 12),
+        if (saved != null)
+          FilledButton.icon(onPressed: _share, icon: const Icon(Icons.share),
+            style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)), label: const Text('Compartilhar'))
+        else
+          FilledButton.tonalIcon(onPressed: _share, icon: const Icon(Icons.share),
+            style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)), label: const Text('Compartilhar')),
+        const SizedBox(height: 8),
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Voltar para a edição')),
+      ])),
+    );
+  }
 }

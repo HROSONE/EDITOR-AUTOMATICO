@@ -13,6 +13,7 @@ import '../services/caption_look.dart';
 import '../services/caption_words.dart';
 import '../services/device_bridge.dart';
 import '../services/edit_timeline.dart';
+import '../services/gallery.dart';
 import '../services/retakes.dart';
 import '../services/speech_engine.dart';
 import '../services/transcription_models.dart';
@@ -57,6 +58,7 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
   String? _error;
   AutomaticTranscription? _result;
   File? _renderedMp4;
+  SavedVideo? _savedVideo;
   VideoPlayerController? _previewController;
   VideoPlayerController? _sourceController;
   double _progress = 0;
@@ -388,8 +390,12 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
           if (mounted) setState(() => _stage = value);
         },
       );
+      final saved = await const PhoneGallery().saveVideo(file, name: widget.title);
       if (mounted) {
-        setState(() => _renderedMp4 = file);
+        setState(() {
+          _renderedMp4 = file;
+          _savedVideo = saved;
+        });
         await _loadPreview(file);
         await _persist();
       }
@@ -604,11 +610,15 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
                       Text('Vídeo final', style: theme.textTheme.titleLarge),
                       const SizedBox(height: 8),
                       if (preview != null && preview.value.isInitialized) VideoPreview(controller: preview),
+                      if (_savedVideo case final saved?) ...[
+                        const SizedBox(height: 8),
+                        Text('Salvo na Galeria (${saved.place} · ${saved.name})'),
+                      ],
                       const SizedBox(height: 8),
                       FilledButton.tonalIcon(
                         onPressed: _shareMp4,
                         icon: const Icon(Icons.share),
-                        label: const Text('Salvar ou compartilhar'),
+                        label: const Text('Compartilhar'),
                       ),
                     ],
                   ],

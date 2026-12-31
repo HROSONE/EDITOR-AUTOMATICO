@@ -12,6 +12,7 @@ import '../services/caption_look.dart';
 import '../services/caption_words.dart';
 import '../services/device_bridge.dart';
 import '../services/edit_timeline.dart';
+import '../services/gallery.dart';
 import '../services/gemini.dart' show Gemini, GeminiProblem;
 import '../services/narration_service.dart';
 import '../services/retakes.dart';
@@ -42,15 +43,19 @@ typedef StudioJob = ({String title, String stage, double? progress});
 
 /// As edições do projeto aberto: guarda, desfaz e refaz.
 class StudioController extends ChangeNotifier {
-  StudioController(this.files, TickerProvider ticker, {StudioEars? ears, StudioEyes? eyes, StudioStylist? stylist})
+  StudioController(this.files, TickerProvider ticker, {StudioEars? ears, StudioEyes? eyes, StudioStylist? stylist,
+    Future<SavedVideo?> Function(File file, String name)? saveToDevice})
     : player = StudioPlayer(files, ticker), ears = ears ?? PhoneEars(files), eyes = eyes ?? GeminiEyes(),
-      stylist = stylist ?? GeminiStylist();
+      stylist = stylist ?? GeminiStylist(), saveToDevice = saveToDevice ?? _defaultSave;
+
+  static Future<SavedVideo?> _defaultSave(File file, String name) => const PhoneGallery().saveVideo(file, name: name);
 
   final StudioFiles files;
   final StudioPlayer player;
   final StudioEars ears;
   final StudioEyes eyes;
   final StudioStylist stylist;
+  final Future<SavedVideo?> Function(File file, String name) saveToDevice;
 
   static const _photoTime = Duration(seconds: 3);
   static const longestPhoto = Duration(minutes: 5);
@@ -1127,21 +1132,28 @@ class StudioController extends ChangeNotifier {
     _tell();
   }
 
-  /// Monta o vídeo pronto. Devolve o arquivo ou o aviso.
-  Future<({File? file, String? problem})> export(String name) async {
+  /// Monta o vídeo pronto e salva direto na Galeria do celular. Devolve o arquivo,
+  /// onde ele foi salvo no aparelho, ou o aviso.
+  Future<({File? file, SavedVideo? saved, String? problem})> export(String name) async {
     File? result;
+    SavedVideo? saved;
     final problem = await _work('Montando o vídeo', (stage, progress) async {
       stage('Deixe o app aberto até terminar.');
       final folder = Directory('${files.folder.path}/pronto');
       // Só o mais novo fica guardado, para não encher o celular.
       if (await folder.exists()) await folder.delete(recursive: true);
-      result = await StudioRender(_project, files).render(File('${folder.path}/$name.mp4'),
+      final rendered = await StudioRender(_project, files).render(File('${folder.path}/$name.mp4'),
         onProgress: (value) {
           if (_front.canceled) throw const CanceledWork();
-          progress(value);
+          progress((value * 0.95).clamp(0.0, 0.95));
         });
+      result = rendered;
+      if (_front.canceled) throw const CanceledWork();
+      stage('Salvando na galeria do celular…');
+      saved = await saveToDevice(rendered, name);
+      progress(1);
     });
-    return (file: problem == null ? result : null, problem: problem);
+    return (file: problem == null ? result : null, saved: problem == null ? saved : null, problem: problem);
   }
 
   // ---- Desenhos da linha do tempo

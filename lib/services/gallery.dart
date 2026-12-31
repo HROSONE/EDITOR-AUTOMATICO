@@ -33,11 +33,16 @@ class CopyFailed implements Exception {
 
 typedef GalleryItem = ({String path, String name});
 
-/// Abre a tela de fotos e vídeos do Android e traz cópias do que foi escolhido.
+/// Onde o vídeo pronto foi salvo no celular.
+typedef SavedVideo = ({String place, String name});
+
+/// Abre a tela de fotos e vídeos do Android, traz cópias do que foi escolhido
+/// e salva vídeos prontos direto na Galeria do celular.
 class PhoneGallery {
   const PhoneGallery();
 
   static const _request = 0x4741;
+  static const _videoFolder = 'Movies/Editor Automático';
   static Completer<List<String>>? _waiting;
   static bool _listening = false;
 
@@ -53,6 +58,133 @@ class PhoneGallery {
   /// Abre a tela de arquivos já em Downloads, só com os arquivos que podem ser
   /// de projetos guardados. Nulo quando a pessoa desiste.
   Future<String?> pickBackup() async => (await _choose(_backups, 'guardados')).firstOrNull?.path;
+
+  /// Salva o vídeo [source] direto na Galeria do celular (Movies/Editor Automático)
+  /// para aparecer em Fotos/Galeria e nos Arquivos, continuando lá mesmo se o app
+  /// for desinstalado. Devolve onde ficou salvo, ou nulo se não foi possível.
+  Future<SavedVideo?> saveVideo(File source, {required String name, List<String>? fallbackFolders}) async {
+    final fileName = videoFileName(name);
+    if (Platform.isAndroid && fallbackFolders == null) {
+      try {
+        if (_sdkInt() >= 29) {
+          return await Isolate.run(() => _saveMediaStore(source.path, fileName));
+        }
+      } on Object {
+        // Tenta copiar direto para a pasta pública logo abaixo.
+      }
+    }
+    final folders = fallbackFolders ??
+        (Platform.isAndroid
+            ? const ['/storage/emulated/0/$_videoFolder', '/storage/emulated/0/Download']
+            : const <String>[]);
+    for (final folder in folders) {
+      try {
+        await Directory(folder).create(recursive: true);
+        final target = await _freeFile(folder, fileName);
+        await source.copy(target.path);
+        final savedName = target.uri.pathSegments.last;
+        if (Platform.isAndroid) _scanFile(target.path);
+        final place = folder.endsWith('Download') ? 'Downloads' : _videoFolder;
+        return (place: place, name: savedName);
+      } on Object {
+        // Tenta a próxima pasta.
+      }
+    }
+    return null;
+  }
+
+  static int _sdkInt() {
+    try {
+      final version = JClass.forName(r'android/os/Build$VERSION');
+      return version.staticFieldId('SDK_INT', 'I').get(version, jint.type);
+    } on Object {
+      return 0;
+    }
+  }
+
+  static SavedVideo _saveMediaStore(String sourcePath, String fileName) {
+    final contexts = JClass.forName('android/content/Context');
+    final resolver = contexts.instanceMethodId('getContentResolver', '()Landroid/content/ContentResolver;')
+      .call(androidApplicationContext, JObject.type, const []);
+    final resolvers = JClass.forName('android/content/ContentResolver');
+
+    final valuesClass = JClass.forName('android/content/ContentValues');
+    final putString = valuesClass.instanceMethodId('put', '(Ljava/lang/String;Ljava/lang/String;)V');
+    final putInt = valuesClass.instanceMethodId('put', '(Ljava/lang/String;Ljava/lang/Integer;)V');
+
+    final values = valuesClass.constructorId('()V').call<JObject>(valuesClass, const []);
+    putString.call(values, jvoid.type, ['_display_name'.toJString(), fileName.toJString()]);
+    putString.call(values, jvoid.type, ['mime_type'.toJString(), 'video/mp4'.toJString()]);
+    putString.call(values, jvoid.type, ['relative_path'.toJString(), _videoFolder.toJString()]);
+    putInt.call(values, jvoid.type, ['is_pending'.toJString(), JInteger(1)]);
+
+    final videoMedia = JClass.forName(r'android/provider/MediaStore$Video$Media');
+    final collection = videoMedia.staticFieldId('EXTERNAL_CONTENT_URI', 'Landroid/net/Uri;')
+      .get(videoMedia, JObject.type);
+
+    final uri = resolvers.instanceMethodId('insert', '(Landroid/net/Uri;Landroid/content/ContentValues;)Landroid/net/Uri;')
+      .callNullable(resolver, JObject.type, [collection, values]);
+    if (uri == null) throw const FileSystemException('MediaStore recusou o vídeo.');
+
+    try {
+      final output = resolvers.instanceMethodId('openOutputStream', '(Landroid/net/Uri;)Ljava/io/OutputStream;')
+        .callNullable(resolver, JObject.type, [uri]);
+      if (output == null) throw const FileSystemException('Não consegui abrir o destino do vídeo.');
+      final inputs = JClass.forName('java/io/FileInputStream');
+      final input = inputs.constructorId('(Ljava/lang/String;)V').call<JObject>(inputs, [sourcePath.toJString()]);
+      try {
+        final files = JClass.forName('android/os/FileUtils');
+        files.staticMethodId('copy', '(Ljava/io/InputStream;Ljava/io/OutputStream;)J')
+          .call(files, jlong.type, [input, output]);
+      } finally {
+        inputs.instanceMethodId('close', '()V').call(input, jvoid.type, const []);
+        JClass.forName('java/io/OutputStream').instanceMethodId('close', '()V').call(output, jvoid.type, const []);
+      }
+
+      final ready = valuesClass.constructorId('()V').call<JObject>(valuesClass, const []);
+      putInt.call(ready, jvoid.type, ['is_pending'.toJString(), JInteger(0)]);
+      resolvers.instanceMethodId('update', '(Landroid/net/Uri;Landroid/content/ContentValues;Ljava/lang/String;[Ljava/lang/String;)I')
+        .call(resolver, jint.type, [uri, ready, null, null]);
+
+      final actualName = _displayName(resolvers, resolver, uri) ?? fileName;
+      return (place: _videoFolder, name: actualName);
+    } on Object {
+      try {
+        resolvers.instanceMethodId('delete', '(Landroid/net/Uri;Ljava/lang/String;[Ljava/lang/String;)I')
+          .call(resolver, jint.type, [uri, null, null]);
+      } on Object {
+        // Já removido ou indisponível.
+      }
+      rethrow;
+    }
+  }
+
+  static void _scanFile(String path) {
+    try {
+      final scanner = JClass.forName('android/media/MediaScannerConnection');
+      scanner.staticMethodId(
+        'scanFile',
+        r'(Landroid/content/Context;[Ljava/lang/String;[Ljava/lang/String;Landroid/media/MediaScannerConnection$OnScanCompletedListener;)V',
+      ).call(scanner, jvoid.type, [
+        androidApplicationContext,
+        JArray.of(JString.type, [path.toJString()]),
+        JArray.of(JString.type, ['video/mp4'.toJString()]),
+        null,
+      ]);
+    } on Object {
+      // Melhor esforço em Androids antigos.
+    }
+  }
+
+  static Future<File> _freeFile(String folder, String fileName) async {
+    final dot = fileName.lastIndexOf('.');
+    final stem = dot > 0 ? fileName.substring(0, dot) : fileName;
+    final ext = dot > 0 ? fileName.substring(dot) : '.mp4';
+    for (var i = 1; ; i++) {
+      final candidate = File('$folder/${i == 1 ? '$stem$ext' : '$stem ($i)$ext'}');
+      if (!await candidate.exists()) return candidate;
+    }
+  }
 
   static Future<List<GalleryItem>> _choose(JObject Function() screen, String place) async {
     if (!Platform.isAndroid) throw const NoGallery('não é Android');
@@ -299,4 +431,16 @@ String galleryName(String? shown, String? type, int index) {
   final video = type?.startsWith('video/') ?? false;
   final ending = endings[type] ?? (video ? 'mp4' : 'jpg');
   return '${name.isEmpty ? '${video ? 'video' : 'foto'}-${index + 1}' : name}.$ending';
+}
+
+/// Nome seguro de arquivo MP4 para salvar na Galeria do celular.
+String videoFileName(String title) {
+  var clean = title
+      .replaceAll(RegExp(r'\.mp4$', caseSensitive: false), '')
+      .replaceAll(RegExp(r'[^\p{L}\p{N} _-]', unicode: true), '')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  if (clean.isEmpty) clean = 'video';
+  if (clean.length > 80) clean = clean.substring(0, 80).trim();
+  return '$clean.mp4';
 }

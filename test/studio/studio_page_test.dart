@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 
 import 'package:editor_automatico/services/caption_words.dart';
 import 'package:editor_automatico/services/edit_timeline.dart';
+import 'package:editor_automatico/services/gallery.dart';
 import 'package:editor_automatico/services/narration_service.dart';
 import 'package:editor_automatico/services/speech_engine.dart';
 import 'package:editor_automatico/services/transcription_models.dart';
@@ -144,10 +145,12 @@ void main() {
     File('efeitos/$effectPackFile').copySync('${folder.path}/efeitos/$effectPackFile');
     final ears = _Ears();
     final picker = _Picker();
+    final galleryFolder = Directory('${folder.path}/Movies/Editor Automático');
     final key = GlobalKey();
     await tester.pumpWidget(RepaintBoundary(key: key, child: MaterialApp(
       debugShowCheckedModeBanner: false, theme: Palette.theme,
       home: StudioPage(files: files, title: 'O espirro', picker: picker, ears: ears,
+        saveToDevice: (file, name) => const PhoneGallery().saveVideo(file, name: name, fallbackFolders: [galleryFolder.path]),
         effects: EffectPack(directory: Directory('${folder.path}/efeitos')), picked: [first, second, photo]))));
 
     StudioController c() => tester.widget<StudioStage>(find.byType(StudioStage)).controller;
@@ -526,6 +529,8 @@ void main() {
     expect([for (final sound in saved.sounds) sound.effect], [false, false, true]);
     await tester.tap(find.text('Salvar vídeo'));
     await until(() => find.text('Vídeo pronto').evaluate().isNotEmpty, times: 3000);
+    expect(find.text('Salvo na Galeria do celular'), findsOneWidget);
+    expect(File('${galleryFolder.path}/O espirro.mp4').existsSync(), isTrue);
     final done = File('${files.folder.path}/pronto/O espirro.mp4');
     expect(done.existsSync(), isTrue);
     final info = await tester.runAsync(() => HostMediaTools().probe(done.path));

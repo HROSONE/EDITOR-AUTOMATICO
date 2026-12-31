@@ -1,1 +1,1 @@
-Agora o app usa o Gemini Helium e assiste ao vídeo em até 12 quadros por segundo para colocar efeitos sonoros em camadas no instante exato das cenas, já com o volume equilibrado.
+Ao exportar, o vídeo pronto agora é salvo automaticamente na Galeria do celular (em Movies/Editor Automático), sem precisar compartilhar para guardar.
