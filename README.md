@@ -7,6 +7,7 @@ Aplicativo Flutter Android-first para editar vídeos e narrações com processam
 - Tela inicial com “Criar vídeo” e “Só áudio”, e os projetos em quadradinhos com capa e duração (`pages/home_page.dart`, `project_covers.dart`). Projetos de versões anteriores abrem nas telas antigas, sem mudança.
 - Editor com linha do tempo (`lib/studio/`): vários vídeos e fotos em fila, narração e música embaixo, vídeos e imagens por cima, dividir, aparar pela borda, trocar de lugar, volume, formato da tela, desfazer e refazer. Tudo fica em `studio.json`, e nada mexe nos arquivos originais.
 - Um toque corta as pausas da narração ou da fala dos vídeos. A legenda sai da narração, se houver; se não, da fala dos vídeos (`studio_controller.dart`, `studio_ears.dart`).
+- Escrever narração: a pessoa escreve e o app fala, sem internet (`voice_page.dart` e `lib/narrator/`). A voz fica fora do instalador e é baixada uma vez, na primeira fala (cerca de 43 MB; cada voz a mais, cerca de 30 MB). O áudio entra pelo mesmo caminho da narração gravada. Sete jeitos de falar e três tons; “triste:” no começo de uma linha muda só ela.
 - Efeitos sonoros: 194 sons em 14 tipos, para escutar e pôr no ponto do vídeo (`effects_panel.dart`). Ficam em `efeitos/`, fora do instalador, e o app baixa o pacote (4,7 MB) uma vez, na primeira vez que a pessoa abre os efeitos (`effect_pack.dart`). Origem e licença de cada um em `efeitos/CREDITOS.md`; todos são CC0.
 - O som é somado num arquivo só, usado na prévia e no vídeo pronto (`sound_mix.dart`). Cada pedaço vira um vídeo com o número exato de quadros, e depois eles são emendados (`studio_render.dart`).
 - Importação de vídeo e cópia para armazenamento privado.
@@ -70,6 +71,19 @@ Os instaladores publicados são assinados sempre com a mesma chave, que fica só
 - [ffmpeg_kit_flutter_new_video](https://pub.dev/packages/ffmpeg_kit_flutter_new_video): extração e processamento de mídia; variante com suporte a bibliotecas de legendas.
 
 O plugin Whisper exige Android API 24 ou superior. `tool/preparar_android.py` configura esse mínimo após gerar o projeto Android.
+
+## Voz que narra
+
+`tool/voz/monta.sh` monta os pacotes: `motor-<processador>.gz` (ONNX Runtime e a ponte `voz.c` com o eSpeak NG) e `voz-<nome>.gz`. O app confere tamanho e impressão digital de cada um antes de abrir, e o workflow `Vozes` confere que o que ele monta é o que o app espera.
+
+Para pôr uma voz nova do Piper: uma linha em `tool/voz/vozes.json` e outra em `lib/narrator/voice_catalog.dart`, com o que o workflow mostrar. Só o código muda, então ela chega pela atualização pequena.
+
+De quem é cada peça:
+
+- eSpeak NG e os dados dele: GPL-3.0. Por isso o código deste app precisa continuar aberto.
+- ONNX Runtime: MIT.
+- Voz Faber, do Piper: gravações CC0, a partir de um modelo treinado com o Hi-Fi TTS (CC BY 4.0).
+- Lista de acentos, feita com o wordfreq: CC BY-SA 4.0.
 
 ## Testes automatizados
 

@@ -120,7 +120,7 @@ void main() {
     final info = await HostMediaTools().probe(file.path);
     expect((info!['streams'] as List).single['codec_name'], 'aac');
     expect(double.parse('${info['format']['duration']}'), closeTo(1.48, .1));
-    expect(speaker.closed, isTrue);
+    await live(tester, () => speaker.closed);
     expect(folder.listSync().where((f) => f.path.endsWith('.pcm')), isEmpty);
   }), skip: !HostMediaTools.available);
 

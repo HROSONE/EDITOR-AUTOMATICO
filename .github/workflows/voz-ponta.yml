@@ -26,7 +26,17 @@ jobs:
           keytool -genkeypair -alias editor -keyalg RSA -keysize 2048 -validity 9000 -storetype PKCS12 -keystore "$RUNNER_TEMP/chave.p12" -storepass:env SENHA -keypass:env SENHA -dname "CN=Teste" 2> /dev/null
           echo "CHAVE_ARQUIVO=$RUNNER_TEMP/chave.p12" >> "$GITHUB_ENV"
           echo "CHAVE_SENHA=$SENHA" >> "$GITHUB_ENV"
+      - id: feito
+        uses: actions/cache@v4
+        with:
+          path: |
+            /tmp/t/pacote
+            /tmp/t/novo.apk
+            /tmp/t/antigo.apk
+            /tmp/t/cena um.mp4
+          key: voz-${{ hashFiles('lib/**', 'pubspec.lock', 'tool/voz/*.c', 'tool/voz/*.txt', 'tool/voz/*.sh', 'tool/voz/pacote.py', 'tool/voz/*.json') }}
       - name: Voice packs
+        if: steps.feito.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update -q > /dev/null; sudo apt-get install -yq ninja-build ffmpeg > /dev/null
           python3 -m pip install -q numpy==2.6.0 onnx==1.24.0 onnxruntime==1.32.0 wordfreq==3.1.1
@@ -34,6 +44,7 @@ jobs:
           tool/voz/monta.sh /tmp/t/vozes > /tmp/monta.txt 2>&1 || { tail -50 /tmp/monta.txt; exit 1; }
           cp /tmp/t/vozes/*.gz /tmp/t/pacote/
       - name: Build the published version and this one
+        if: steps.feito.outputs.cache-hit != 'true'
         timeout-minutes: 45
         run: |
           build() { # build <número> <nome>
@@ -49,7 +60,6 @@ jobs:
               --dart-define=UPDATE_URL=http://10.0.2.2:8000/atualizacao.json --dart-define=VOICES_URL=http://10.0.2.2:8000
             cp build/app/outputs/flutter-apk/app-release.apk /tmp/t/$2.apk
           }
-          cp -r tool/voz /tmp/t/ferramentas
           build 22 novo
           python3 tool/pacote_atualizacao.py /tmp/t/pacote 22 0.17.0 "$(cat tool/base_publicada.txt)" "Teste da voz" https://github.com x86_64=/tmp/t/novo.apk
           git stash -q -u 2> /dev/null || true
@@ -59,6 +69,8 @@ jobs:
           ls -l /tmp/t /tmp/t/pacote
       - name: Enable KVM
         run: |
+          mkdir -p /tmp/t/telas; git show ${{ github.sha }}:tool/voz/ponta.py > /tmp/t/ponta.py
+          which ffmpeg > /dev/null || { sudo apt-get update -q > /dev/null; sudo apt-get install -yq ffmpeg > /dev/null; }
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
@@ -73,7 +85,7 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot-save
           script: |
-            python3 -m http.server 8000 -d /tmp/t/pacote > /tmp/t/servidor.txt 2>&1 & python3 -u /tmp/t/ferramentas/ponta.py /tmp/t
+            python3 -m http.server 8000 -d /tmp/t/pacote > /tmp/t/servidor.txt 2>&1 & python3 -u /tmp/t/ponta.py /tmp/t
       - name: Can another program understand the voice
         if: always()
         run: |
@@ -94,4 +106,4 @@ jobs:
             ffmpeg -v error -y -i "$f" -vf scale=540:-2 -q:v 5 /tmp/q.jpg
             echo "FOTO $f"; base64 -w 3000 /tmp/q.jpg | sed 's/^/B64 /'; echo "FIM"
           done
-          for f in /tmp/t/*.m4a; do echo "FOTO $(basename "$f")"; base64 -w 3000 "$f" | sed 's/^/B64 /'; echo "FIM"; done
+          for f in /tmp/t/*.m4a; do [ -f "$f" ] || continue; echo "FOTO $(basename "$f")"; base64 -w 3000 "$f" | sed 's/^/B64 /'; echo "FIM"; done

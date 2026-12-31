@@ -76,14 +76,14 @@ def install(which):
     assert 'Success' in r.stdout, f'{which} não instalou'
 
 def ok(m): print('OK:', m, flush=True)
-def gallery(name):
-    for _ in range(6):
-        tap('Criar vídeo'); wait('Show roots', 60); end = time.time() + 15
+def gallery():
+    for _ in range(4):
+        tap('Criar vídeo'); end = time.time() + 40
         while time.time() < end:
-            if find(name): return
-            time.sleep(2)
-        print('a lista do emulador abriu vazia, tentando de novo'); back(); time.sleep(8)
-    fail(f'a galeria não mostrou {name}')
+            if find(r'(Photo|Video|Media).*taken.*'): tap(r'(Photo|Video|Media).*taken.*'); return tap('Add.*', 20)
+            time.sleep(1)
+        print('a galeria não mostrou o vídeo', shown()); back(); time.sleep(5)
+    fail('a galeria não mostrou o vídeo')
 err = r'Não foi|Não conse|Falhou|Exception|parou'
 def project(kind='project_state'):
     p = sh(f'ls -t /data/data/{app}/files/automatic_editor/*/{kind}.json').split('\n')[0].strip()
@@ -138,7 +138,7 @@ def open_voice(): tap('Só áudio.*'); tap('Escrever e o app fala.*'); wait('Esc
 
 # 1. A versão publicada, com um projeto, recebe só a atualização pequena.
 install('antigo'); adb('logcat', '-c'); launch()
-gallery('cena um.*'); tap('cena um.*'); wait('Salvar vídeo', 60)
+gallery(); wait('Salvar vídeo', 60)
 until(lambda: len(studio()['clips']) == 1, 240, 'o vídeo'); time.sleep(4); launch(); before = state(); assert len(before) == 1
 if not find('Atualizar$'): time.sleep(6)
 photo('01-aviso'); tap('Atualizar$'); wait('Reabrir agora', 120, 'instalador|Não foi'); tap('Reabrir agora'); time.sleep(6); launch()
