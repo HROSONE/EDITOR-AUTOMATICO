@@ -3,8 +3,6 @@
 # "vozes", de onde o app baixa. O Android APK chama isto antes de publicar.
 name: Vozes
 on:
-  push:
-    branches: [voz]
   workflow_call:
   workflow_dispatch:
 
