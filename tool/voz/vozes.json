@@ -1,0 +1,6 @@
+{
+  "faber": {
+    "modelo": "https://huggingface.co/rhasspy/piper-voices/resolve/main/pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx",
+    "sha256": ""
+  }
+}

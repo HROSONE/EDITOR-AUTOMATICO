@@ -1,0 +1,46 @@
+# Monta os pacotes da voz que narra e confere com o que o app espera
+# (lib/narrator/voice_catalog.dart). Ainda não publica nada.
+name: Vozes
+on:
+  push:
+    branches: [voz]
+    paths: ['tool/voz/**', 'lib/narrator/**', .github/workflows/vozes.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vozes-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pacotes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13"}
+      - uses: subosito/flutter-action@v2
+        with: {channel: stable, flutter-version: 3.47.9, cache: true}
+      - name: Build
+        run: |
+          sudo apt-get update -q > /dev/null; sudo apt-get install -yq ninja-build ffmpeg > /dev/null
+          python3 -m pip install -q numpy==2.6.0 onnx==1.24.0 onnxruntime==1.32.0 wordfreq==3.1.1
+          tool/voz/monta.sh /tmp/vozes
+          ls -lR /tmp/vozes
+      - name: Speak on this computer
+        run: |
+          flutter pub get --enforce-lockfile > /dev/null
+          mkdir -p /tmp/fala
+          VOZES=/tmp/vozes SAIDA=/tmp/fala flutter test --no-pub -r expanded tool/voz/fala_test.dart
+      - uses: actions/upload-artifact@v7
+        with: {name: vozes, path: /tmp/vozes, retention-days: 30}
+      - name: Sounds in the log
+        run: |
+          cd /tmp/fala
+          for f in *.ogg; do
+            ffmpeg -v error -y -i "$f" -c:a libopus -b:a 40k /tmp/q.ogg
+            echo "SOM $f"; base64 -w 3000 /tmp/q.ogg | sed 's/^/B64 /'; echo "FIM"
+          done
