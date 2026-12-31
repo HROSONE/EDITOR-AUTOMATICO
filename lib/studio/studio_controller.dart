@@ -12,7 +12,7 @@ import '../services/caption_look.dart';
 import '../services/caption_words.dart';
 import '../services/device_bridge.dart';
 import '../services/edit_timeline.dart';
-import '../services/gemini.dart' show GeminiProblem;
+import '../services/gemini.dart' show Gemini, GeminiProblem;
 import '../services/narration_service.dart';
 import '../services/retakes.dart';
 import '../services/speech_engine.dart';
@@ -907,7 +907,9 @@ class StudioController extends ChangeNotifier {
           media: (again || _project.heard[media]?.retakes == null ? plan.withAllRetakes(removed: again) : plan).withPace(pace),
     };
     final script = StyleScript.of(_project.copyWith(heard: {..._project.heard, ...plans}));
-    final plan = style == null ? null : await _planned(style, script, notes, stage);
+    final needsStylePlan = style != null &&
+        steps.any(const {AssemblyStep.pauses, AssemblyStep.moves, AssemblyStep.joins}.contains);
+    final plan = needsStylePlan ? await _planned(style, script, notes, stage) : null;
     check();
     if (plan != null && cuts && script.words.isNotEmpty) {
       if (plan.gone.length == script.words.length) {
@@ -931,7 +933,8 @@ class StudioController extends ChangeNotifier {
       next = plan == null ? withAutoMoves(next)
           : withAutoMoves(next, pace: plan.motion, kinds: plan.moves, highlights: highlightsOf(next, script, plan));
     }
-    if (steps.contains(AssemblyStep.moves) && steps.contains(AssemblyStep.eyes) && await eyes.open) {
+    final canSee = steps.contains(AssemblyStep.eyes) && await eyes.open;
+    if (steps.contains(AssemblyStep.moves) && canSee) {
       check();
       final glimpses = glimpsesOf(next);
       final photos = <Uint8List>[];
@@ -956,9 +959,44 @@ class StudioController extends ChangeNotifier {
       check();
     }
     if (steps.contains(AssemblyStep.joins)) next = plan == null ? withAutoJoins(next) : withAutoJoins(next, kinds: plan.joins);
+    var aiSounds = false;
     if (steps.contains(AssemblyStep.effects)) {
+      List<PlannedSound> sounds;
+      if (canSee && next.duration > Duration.zero) {
+        check();
+        final fps = Gemini.videoWatchFps(next.duration);
+        File? preview;
+        try {
+          stage('Preparando o vídeo para o Gemini enxergar…');
+          preview = await files.watchVideo(next, fps: fps, excludeSoundPrefix: assemblyMark, onProgress: progress);
+          check();
+          stage('O Gemini está assistindo ao vídeo para pôr os efeitos…');
+          sounds = await eyes.directSounds(preview, project: next, fps: fps, style: style);
+          aiSounds = true;
+        } on CanceledWork {
+          rethrow;
+        } on GeminiProblem catch (problem) {
+          check();
+          notes.add('${problem.message} Os efeitos ficaram no jeito simples.');
+          sounds = planSounds(next);
+        } on Object {
+          check();
+          notes.add('Não consegui mostrar o vídeo para o Gemini. Os efeitos ficaram no jeito simples.');
+          sounds = planSounds(next);
+        } finally {
+          if (preview != null && await preview.exists()) {
+            try {
+              await preview.delete();
+            } on FileSystemException {
+              // Já saiu.
+            }
+          }
+        }
+        check();
+      } else {
+        sounds = planSounds(next);
+      }
       stage('Colocando os efeitos sonoros…');
-      final sounds = planSounds(next);
       if (sounds.isNotEmpty) await effects.prepare();
       check();
       if (sounds.isNotEmpty && !effects.ready) {
@@ -978,7 +1016,7 @@ class StudioController extends ChangeNotifier {
       }
     }
     check();
-    if (plan != null) {
+    if (plan != null || (style != null && aiSounds)) {
       final gone = plans.values.expand((item) => item.retakes ?? const <Retake>[])
           .where((retake) => retake.style && retake.removed).length;
       notes.insert(0, switch (gone) {

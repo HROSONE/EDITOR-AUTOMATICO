@@ -156,6 +156,132 @@ void main() {
     expect(long.every((cue) => cue.text.length <= 42), isTrue);
   });
 
+  test('usa o gemini-helium como modelo principal e cai nos reservas grátis', () async {
+    answer = (count, _) => count == 1 ? (404, 'indisponível') : (200, parts([
+      {'thought': true, 'text': 'pensando nos detalhes...'},
+      {'text': '{"ok":true}'},
+    ]));
+    expect(await gemini.decide('Teste?', {'type': 'OBJECT'}), {'ok': true});
+    expect([for (final one in asked) one.path.split('/').last.split(':').first],
+      ['gemini-helium', 'gemini-4-hydrogen']);
+  });
+
+  test('calcula a maior taxa de quadros possível e divide vídeos compridos em janelas', () {
+    expect(Gemini.videoWatchFps(const Duration(seconds: 25)), 12);
+    expect(Gemini.videoWatchFps(const Duration(seconds: 120)), 12);
+    expect(Gemini.videoWatchFps(const Duration(seconds: 180)), 8);
+    expect(Gemini.videoWatchFps(const Duration(seconds: 300)), 6);
+
+    expect(Gemini.videoWindows(const Duration(seconds: 90)), hasLength(1));
+    final windows = Gemini.videoWindows(const Duration(seconds: 240));
+    expect(windows, [
+      (from: Duration.zero, to: const Duration(seconds: 150)),
+      (from: const Duration(seconds: 150), to: const Duration(seconds: 240)),
+    ]);
+  });
+
+  test('assiste vídeo curto direto no pedido com fps alto e tenta sem mediaProcessing se der 400', () async {
+    final video = File('${folder.path}/curto.mp4')..writeAsBytesSync([0, 1, 2, 3, 4, 5]);
+    answer = (count, _) => count == 1
+        ? (400, 'mediaProcessing não aceito')
+        : (200, parts([{'text': '{"efeitos":[{"id":"soco-forte"}]}'}]));
+    final result = await gemini.watchVideoWindows(
+      video,
+      duration: const Duration(seconds: 20),
+      fps: 12,
+      promptFor: (from, to, w, t) => 'Janela $w/$t',
+      schema: {'type': 'OBJECT'},
+    );
+    expect(result, [{'efeitos': [{'id': 'soco-forte'}]}]);
+    expect(asked, hasLength(2));
+    // Mesmo modelo (gemini-helium), primeiro com mediaProcessing=STATIC, depois sem.
+    expect(asked[0].path, contains('gemini-helium:generateContent'));
+    expect(asked[1].path, contains('gemini-helium:generateContent'));
+    final firstParts = ((asked[0].body!['contents'] as List).first as Map)['parts'] as List;
+    expect((firstParts[0] as Map)['mediaProcessing'], 'STATIC');
+    expect(((firstParts[0] as Map)['videoMetadata'] as Map)['fps'], 12);
+    expect((firstParts[1] as Map)['text'], 'Janela 1/1');
+    final secondParts = ((asked[1].body!['contents'] as List).first as Map)['parts'] as List;
+    expect((secondParts[0] as Map).containsKey('mediaProcessing'), isFalse);
+    expect(((secondParts[0] as Map)['videoMetadata'] as Map)['fps'], 12);
+  });
+
+  test('sobe vídeo grande pela Files API, espera ficar ACTIVE, lê por janelas e apaga no fim', () async {
+    final uploadServer = await HttpServer.bind('127.0.0.1', 0);
+    addTearDown(() => uploadServer.close(force: true));
+    final events = <String>[];
+    final windowOffsets = <Map<String, dynamic>>[];
+    var polls = 0;
+
+    uploadServer.listen((request) async {
+      final path = request.uri.path;
+      events.add('${request.method} $path');
+      if (request.method == 'POST' && path == '/upload/files') {
+        await request.drain<void>();
+        request.response.statusCode = 200;
+        request.response.headers.set('x-goog-upload-url', 'http://127.0.0.1:${uploadServer.port}/upload-bytes');
+        await request.response.close();
+        return;
+      }
+      if (request.method == 'POST' && path == '/upload-bytes') {
+        final bytes = await request.fold<List<int>>([], (acc, chunk) => acc..addAll(chunk));
+        expect(bytes, [9, 8, 7, 6]);
+        request.response.statusCode = 200;
+        request.response.write(jsonEncode({
+          'file': {'name': 'files/vid123', 'uri': 'https://files.example/vid123', 'state': 'PROCESSING'},
+        }));
+        await request.response.close();
+        return;
+      }
+      if (request.method == 'GET' && path == '/files/vid123') {
+        polls++;
+        request.response.statusCode = 200;
+        request.response.write(jsonEncode({
+          'name': 'files/vid123', 'uri': 'https://files.example/vid123',
+          'state': polls < 2 ? 'PROCESSING' : 'ACTIVE',
+        }));
+        await request.response.close();
+        return;
+      }
+      if (request.method == 'POST' && path.contains(':generateContent')) {
+        final body = jsonDecode(await utf8.decodeStream(request)) as Map<String, dynamic>;
+        final part0 = ((body['contents'] as List).first as Map)['parts'][0] as Map<String, dynamic>;
+        windowOffsets.add(Map<String, dynamic>.from(part0['videoMetadata'] as Map));
+        request.response.statusCode = 200;
+        request.response.write(jsonEncode(parts([{'text': '{"efeitos":[]}'}])));
+        await request.response.close();
+        return;
+      }
+      if (request.method == 'DELETE' && path == '/files/vid123') {
+        request.response.statusCode = 200;
+        await request.response.close();
+        return;
+      }
+      request.response.statusCode = 404;
+      await request.response.close();
+    });
+
+    final client = Gemini('chave-de-teste', address: 'http://127.0.0.1:${uploadServer.port}',
+      breath: const Duration(milliseconds: 5), pollInterval: const Duration(milliseconds: 5));
+    addTearDown(client.close);
+    final video = File('${folder.path}/longo.mp4')..writeAsBytesSync([9, 8, 7, 6]);
+    final answers = await client.watchVideoWindows(
+      video,
+      duration: const Duration(seconds: 240),
+      fps: 6,
+      promptFor: (from, to, w, t) => 'Janela $w/$t',
+      schema: {'type': 'OBJECT'},
+    );
+    expect(answers, hasLength(2));
+    expect(polls, 2);
+    expect(windowOffsets, [
+      {'fps': 6, 'startOffset': '0.000s', 'endOffset': '150.000s'},
+      {'fps': 6, 'startOffset': '150.000s', 'endOffset': '240.000s'},
+    ]);
+    expect(events.first, 'POST /upload/files');
+    expect(events.last, 'DELETE /files/vid123');
+  });
+
   test('o som vira um WAV que se lê de volta', () {
     final bytes = wavBytes(Float32List.fromList([0, 1, -1, 2]));
     expect(bytes.length, 52);

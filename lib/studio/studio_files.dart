@@ -1,9 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
 
+import '../services/edit_timeline.dart';
 import 'media_tools.dart';
 import 'sound_mix.dart';
 import 'studio_project.dart';
@@ -179,6 +181,139 @@ class StudioFiles {
       return await file.readAsBytes();
     } finally {
       if (await file.exists()) await file.delete();
+    }
+  }
+
+  /// Faz um vídeo leve e fiel à linha do tempo já cortada (com a imagem a [fps]
+  /// quadros por segundo e o som limpo sincronizado), para o Gemini enxergar cada
+  /// ação no instante exato. Quem chamou deve apagar o arquivo quando terminar.
+  Future<File> watchVideo(
+    StudioProject project, {
+    required double fps,
+    String? excludeSoundPrefix,
+    void Function(double progress)? onProgress,
+  }) async {
+    if (project.duration <= Duration.zero) throw StateError('O vídeo está vazio.');
+    int frameAt(Duration time) => (time.inMicroseconds * fps / Duration.microsecondsPerSecond).round();
+    final totalFrames = max(1, frameAt(project.duration));
+    final canvas = project.canvas;
+    final scale = 288 / min(canvas.width, canvas.height);
+    final width = max(64, (canvas.width * scale / 2).round() * 2);
+    final height = max(64, (canvas.height * scale / 2).round() * 2);
+    final fpsStr = fps == fps.roundToDouble() ? '${fps.round()}' : fps.toStringAsFixed(3);
+
+    final work = Directory('${folder.path}/olhada_tmp_${DateTime.now().microsecondsSinceEpoch}');
+    await work.create(recursive: true);
+    try {
+      final clean = excludeSoundPrefix == null ? project : project.copyWith(sounds: [
+        for (final sound in project.sounds) if (!sound.id.startsWith(excludeSoundPrefix)) sound,
+      ]);
+      final soundPath = '${work.path}/som.wav';
+      await mix(clean, soundPath);
+
+      final list = StringBuffer();
+      var partIndex = 0;
+      var covered = 0;
+
+      List<({int from, int count})> runsOf(List<TimeRange> keep, Duration start, int from, int to) {
+        final result = <({int from, int count})>[];
+        var at = start;
+        var used = 0;
+        for (final range in keep) {
+          final first = frameAt(at);
+          at += range.duration;
+          final last = frameAt(at);
+          final begin = max(first, from);
+          final count = min(last, to) - begin;
+          if (count <= 0) continue;
+          final source = max(frameAt(range.start) + begin - first, used);
+          used = source + count;
+          final previous = result.lastOrNull;
+          if (previous != null && previous.from + previous.count == source) {
+            result.last = (from: previous.from, count: previous.count + count);
+          } else {
+            result.add((from: source, count: count));
+          }
+        }
+        return result;
+      }
+
+      for (final placed in project.placedClips) {
+        final clip = placed.clip;
+        final media = project.mediaOf(clip);
+        final from = frameAt(placed.start);
+        final to = frameAt(placed.start + clip.duration);
+        if (to <= from) continue;
+        final shape = clip.fill
+            ? 'force_original_aspect_ratio=increase,crop=$width:$height'
+            : 'force_original_aspect_ratio=decrease:force_divisible_by=2,pad=$width:$height:(ow-iw)/2:(oh-ih)/2:black';
+
+        if (media.kind == MediaKind.photo) {
+          final partPath = '${work.path}/p_${partIndex++}.mp4';
+          final count = to - from;
+          await tools.ffmpeg([
+            '-loop', '1', '-framerate', fpsStr, '-i', pathOf(media),
+            '-vf', 'scale=$width:$height:flags=bilinear:out_color_matrix=bt709:$shape,setsar=1,format=yuv420p',
+            '-an', '-frames:v', '$count', '-r', fpsStr, '-c:v', 'mpeg4', '-q:v', '8', '-pix_fmt', 'yuv420p', partPath,
+          ]);
+          list.writeln("file '$partPath'");
+          covered = to;
+          onProgress?.call((0.92 * covered / totalFrames).clamp(0.0, 0.92));
+          continue;
+        }
+
+        final allRuns = runsOf(clip.shown, placed.start, from, to);
+        var chunkFrom = from;
+        for (var i = 0; i < allRuns.length; i += 40) {
+          final chunkRuns = allRuns.skip(i).take(40).toList();
+          final chunkCount = chunkRuns.fold(0, (sum, run) => sum + run.count);
+          final chunkTo = i + 40 >= allRuns.length ? to : chunkFrom + chunkCount;
+          final count = chunkTo - chunkFrom;
+          if (count <= 0) continue;
+          final speed = clip.speed;
+          final lead = speed == 1 ? 1 : 1 + (fps / (pickFrameRate(media.rate).value * speed)).ceil();
+          final base = max(0, chunkRuns.first.from - lead);
+          final chosen = [
+            for (final run in chunkRuns) 'between(n\\,${run.from - base}\\,${run.from - base + run.count - 1})',
+          ].join('+');
+          final partPath = '${work.path}/p_${partIndex++}.mp4';
+          await tools.ffmpeg([
+            if (base > 0) ...['-ss', ((base - 0.25) / fps * speed).toStringAsFixed(6)],
+            '-i', pathOf(media),
+            '-vf', "${speed == 1 ? '' : 'setpts=PTS/$speed,'}fps=$fpsStr:start_time=0,"
+                "select='${chosen.isEmpty ? 1 : chosen}',setpts=N/($fpsStr*TB),"
+                'scale=$width:$height:flags=bilinear:$shape,setsar=1,format=yuv420p,tpad=stop=-1:stop_mode=clone',
+            '-an', '-frames:v', '$count', '-r', fpsStr, '-c:v', 'mpeg4', '-q:v', '8', '-pix_fmt', 'yuv420p', partPath,
+          ]);
+          list.writeln("file '$partPath'");
+          chunkFrom = chunkTo;
+          covered = chunkTo;
+          onProgress?.call((0.92 * covered / totalFrames).clamp(0.0, 0.92));
+        }
+      }
+
+      if (covered < totalFrames) {
+        final partPath = '${work.path}/p_${partIndex++}.mp4';
+        await tools.ffmpeg([
+          '-f', 'lavfi', '-i', 'color=black:s=${width}x$height:r=$fpsStr',
+          '-an', '-frames:v', '${totalFrames - covered}', '-r', fpsStr, '-c:v', 'mpeg4', '-q:v', '8', '-pix_fmt', 'yuv420p',
+          partPath,
+        ]);
+        list.writeln("file '$partPath'");
+      }
+
+      final listFile = File('${work.path}/partes.txt');
+      await listFile.writeAsString('$list');
+      final outFile = File('${folder.path}/olhada_${DateTime.now().microsecondsSinceEpoch}.mp4');
+      await tools.ffmpeg([
+        '-f', 'concat', '-safe', '0', '-i', listFile.path, '-i', soundPath,
+        '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '64k', '-ac', '1',
+        '-shortest', '-movflags', '+faststart', outFile.path,
+      ]);
+      onProgress?.call(1);
+      return outFile;
+    } finally {
+      if (await work.exists()) await work.delete(recursive: true);
     }
   }
 

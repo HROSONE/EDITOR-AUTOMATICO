@@ -106,8 +106,8 @@ class _SettingsPageState extends State<SettingsPage> {
                 child: const Text('Chave do Gemini', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)))),
             ]),
             const SizedBox(height: 14),
-            const Text('Com ela, o app enxerga o seu vídeo para saber onde dar o zoom, e acha as frases repetidas '
-                'e escreve a legenda bem mais rápido.', style: TextStyle(height: 1.4)),
+            const Text('Com ela, o app enxerga o seu vídeo para acertar o zoom e escolher os efeitos sonoros pelas cenas, '
+                'além de achar as frases repetidas e escrever a legenda bem mais rápido.', style: TextStyle(height: 1.4)),
             const SizedBox(height: 16),
             if (settings.hasKey) ...[
               Row(children: [
@@ -119,7 +119,7 @@ class _SettingsPageState extends State<SettingsPage> {
               const SizedBox(height: 6),
               _Choice(title: 'Escutar a fala', text: 'O som da fala vai para o Google', value: settings.sound ?? false,
                 onChanged: (value) => _keep(settings.copyWith(sound: value))),
-              _Choice(title: 'Enxergar o vídeo', text: 'Fotos do vídeo vão para o Google', value: settings.pictures ?? false,
+              _Choice(title: 'Enxergar o vídeo', text: 'O vídeo reduzido e fotos dele vão para o Google', value: settings.pictures ?? false,
                 onChanged: (value) => _keep(settings.copyWith(pictures: value))),
               _Choice(title: 'Seguir o meu estilo', text: 'O seu texto e a fala por escrito vão para o Google', value: settings.style ?? false,
                 onChanged: (value) => _keep(settings.copyWith(style: value))),

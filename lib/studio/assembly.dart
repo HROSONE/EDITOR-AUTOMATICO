@@ -15,15 +15,15 @@ enum AssemblyStep {
   captions('Legenda', 'Sai da sua fala, na hora certa'),
   moves('Zoom e giro', 'Nunca o mesmo duas vezes seguidas'),
   joins('Transições', 'Na troca de um vídeo para o outro'),
-  effects('Efeitos sonoros', 'Nas trocas, nos zooms e pela fala'),
-  eyes('Enxergar o vídeo', 'O Gemini diz onde dar o zoom');
+  effects('Efeitos sonoros', 'Pelo que passa na tela, nas trocas e na fala'),
+  eyes('Enxergar o vídeo', 'O Gemini vê o vídeo para o zoom e os efeitos');
 
   const AssemblyStep(this.title, this.text);
   final String title;
   final String text;
 
   /// O que o estilo da pessoa muda.
-  static const styled = {pauses, moves, joins};
+  static const styled = {pauses, moves, joins, effects};
 
   static const usual = {style, pauses, captions, moves, joins, effects, eyes};
 
@@ -34,8 +34,12 @@ enum AssemblyStep {
       // Tirar uma frase é cortar, então um não vai sem o outro.
       retakes when on => {...chosen, retakes, pauses},
       pauses when !on => {...chosen}..removeAll([pauses, retakes]),
-      eyes when on => {...chosen, eyes, moves},
-      moves when !on => {...chosen}..removeAll([moves, eyes]),
+      // Enxergar o vídeo ajuda tanto o zoom quanto os efeitos sonoros.
+      eyes when on => chosen.contains(moves) || chosen.contains(effects)
+          ? {...chosen, eyes}
+          : {...chosen, eyes, moves, effects},
+      moves when !on => ({...chosen}..remove(moves))..removeAll([if (!chosen.contains(effects)) eyes]),
+      effects when !on => ({...chosen}..remove(effects))..removeAll([if (!chosen.contains(moves)) eyes]),
       _ => on ? {...chosen, step} : ({...chosen}..remove(step)),
     };
   }
@@ -47,7 +51,7 @@ enum AssemblyStep {
 typedef Glimpse = ({String clip, int move, StudioMedia media, Duration at});
 
 /// As fotos que faltam ver, no máximo [most], espalhadas pelo vídeo inteiro.
-List<Glimpse> glimpsesOf(StudioProject project, {int most = 160}) {
+List<Glimpse> glimpsesOf(StudioProject project, {int most = 400}) {
   final all = <Glimpse>[
     for (final clip in project.clips)
       for (final (index, move) in clip.moves.indexed)

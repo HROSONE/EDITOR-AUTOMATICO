@@ -79,12 +79,26 @@ class _Eyes implements StudioEyes {
   Future<bool> open = Future.value(true);
   Object? fails;
   final photos = <Uint8List>[];
+  final watched = <({int bytes, double fps, String? style})>[];
 
   @override
   Future<List<Focus?>> look(List<Uint8List> photos) async {
     this.photos.addAll(photos);
     if (fails case final problem?) throw problem;
     return [for (var i = 0; i < photos.length; i++) i.isEven ? (x: 0.25, y: 0.75) : null];
+  }
+
+  @override
+  Future<List<PlannedSound>> directSounds(File video, {required StudioProject project, required double fps, String? style}) async {
+    watched.add((bytes: await video.length(), fps: fps, style: style));
+    if (fails case final problem?) throw problem;
+    SoundEffect byId(String id) => soundEffects.firstWhere((e) => e.id == id);
+    return [
+      (effect: byId('whoosh-rapido'), start: ms(200), length: ms(520), volume: 0.30),
+      (effect: byId('soco-forte'), start: ms(300), length: ms(630), volume: 0.80),
+      (effect: byId('impacto-boom'), start: ms(300), length: ms(900), volume: 0.42),
+      (effect: byId('queda-corpo-no-chao'), start: ms(650), length: ms(590), volume: 0.65),
+    ];
   }
 
   @override
@@ -128,9 +142,13 @@ void main() {
       final both = AssemblyStep.toggle(none, AssemblyStep.retakes);
       expect(both, containsAll([AssemblyStep.pauses, AssemblyStep.retakes]));
       expect(AssemblyStep.toggle(both, AssemblyStep.pauses), isNot(contains(AssemblyStep.retakes)));
-      final still = AssemblyStep.toggle(usual, AssemblyStep.moves);
-      expect(still, isNot(contains(AssemblyStep.eyes)));
-      expect(AssemblyStep.toggle(still, AssemblyStep.eyes), contains(AssemblyStep.moves));
+      // Desligar zoom mantém o olhar ativo se os efeitos ainda estiverem ligados.
+      final noMoves = AssemblyStep.toggle(usual, AssemblyStep.moves);
+      expect(noMoves, contains(AssemblyStep.eyes));
+      // Desligar os dois desliga o olhar; religar o olhar acende ambos.
+      final blind = AssemblyStep.toggle(noMoves, AssemblyStep.effects);
+      expect(blind, isNot(contains(AssemblyStep.eyes)));
+      expect(AssemblyStep.toggle(blind, AssemblyStep.eyes), containsAll([AssemblyStep.moves, AssemblyStep.effects]));
   });
 
   test('o lugar visto na foto vira o lugar na tela', () {
@@ -252,9 +270,16 @@ void main() {
       expect(eyes.photos, hasLength(moves.where((move) => move.kind != MoveKind.slide).length));
       expect(eyes.photos.every((photo) => photo[0] == 0xFF && photo[1] == 0xD8), isTrue);
       expect(moves.where((move) => move.focus != const Offset(0.5, 0.5)), isNotEmpty);
+      // O Gemini assistiu ao vídeo já cortado a 12 qps e colocou efeitos em camadas com volumes próprios.
+      expect(eyes.watched, hasLength(1));
+      expect(eyes.watched.single.bytes, greaterThan(1000));
+      expect(eyes.watched.single.fps, 12);
+      // O vídeo temporário de análise é apagado depois de usado.
+      expect(c.files.folder.listSync().where((e) => e.path.contains('olhada_')), isEmpty);
       final sounds = project.sounds;
-      expect(sounds, isNotEmpty);
+      expect(sounds, hasLength(4));
       expect(sounds.every((sound) => sound.effect && !sound.voice && sound.id.startsWith(assemblyMark)), isTrue);
+      expect(sounds.map((s) => s.volume).toSet(), {0.30, 0.80, 0.42, 0.65});
 
       c.undo();
       expect(now(), before);
@@ -267,6 +292,16 @@ void main() {
       final video = await StudioRender(c.project, c.files).render(File('${folder.path}/fim.mp4'),
         onProgress: (_) {}, fonts: () async => Directory('assets/fontes'));
       expect(HostMediaTools.colors(video.path).length, closeTo(c.project.duration.inMilliseconds / 1000 * 30, 3));
+    });
+
+    test('efeitos com olhar e estilo funcionam mesmo sem zoom e recebem o vídeo cortado', skip: skip, () async {
+      stylist.style = Future.value('Ação pesada com vários impactos em camada.');
+      final said = await c.assemble({AssemblyStep.style, AssemblyStep.effects, AssemblyStep.eyes}, effects);
+      expect(said, contains('Segui o seu estilo.'));
+      expect(eyes.watched, hasLength(1));
+      expect(eyes.watched.single.style, 'Ação pesada com vários impactos em camada.');
+      expect(stylist.read, isEmpty, reason: 'sem cortes/zoom/transição não precisa chamar stylist.plan');
+      expect(c.project.sounds, hasLength(4));
     });
 
     test('só faz o que ficou marcado', skip: skip, () async {
@@ -293,6 +328,7 @@ void main() {
       expect(said, startsWith('Montei'));
       expect(said, contains('Não achei fala'));
       expect(said, contains('O Gemini não respondeu. O zoom ficou no meio.'));
+      expect(said, contains('O Gemini não respondeu. Os efeitos ficaram no jeito simples.'));
       expect(c.project.clips.first.moves, isNotEmpty);
       expect(c.project.captions, isFalse);
     });
@@ -438,7 +474,7 @@ void main() {
       saveKey();
       result = await open(tester, show);
       await down();
-      expect(find.text('O Gemini diz onde dar o zoom'), findsOneWidget);
+      expect(find.text('O Gemini vê o vídeo para o zoom e os efeitos'), findsOneWidget);
       await tester.tap(find.text('Montar meu vídeo'));
       await settle(tester);
       expect((result()! as Set).difference(chosen), {AssemblyStep.eyes});
@@ -504,7 +540,7 @@ void main() {
       await settle(tester);
       expect(result(), isFalse);
       result = await open(tester, show);
-      await tester.tap(find.text('Zoom sempre no meio'));
+      await tester.tap(find.text('Sem enxergar o vídeo'));
       await settle(tester);
       expect(result(), isTrue);
       final saved = jsonDecode(File('${folder.path}/no_backup/gemini.json').readAsStringSync()) as Map;

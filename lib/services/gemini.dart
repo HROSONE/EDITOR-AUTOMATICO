@@ -69,15 +69,46 @@ typedef Focus = ({double x, double y});
 
 /// O Gemini, do Google, usado com a chave da própria pessoa.
 class Gemini {
-  Gemini(this._key, {this.address = _google, this.patience = const Duration(minutes: 3),
-    this.breath = const Duration(seconds: 8)});
+  Gemini(this._key, {this.address = _google, this.patience = const Duration(minutes: 4),
+    this.breath = const Duration(seconds: 8), this.pollInterval = const Duration(milliseconds: 1500),
+    this.inlineVideoLimit = defaultInlineVideoLimit});
 
   static const _google = String.fromEnvironment('GEMINI_URL',
     defaultValue: 'https://generativelanguage.googleapis.com/v1beta');
 
+  /// Acima disto o vídeo sobe pelo envio de arquivos em vez de ir em base64.
+  static const defaultInlineVideoLimit = 12 * 1024 * 1024;
+
+  /// Vídeos até 3 minutos entram num pedido só; mais compridos vão em janelas de 2 min e meio.
+  static const _singleWindow = Duration(seconds: 180);
+  static const watchWindow = Duration(seconds: 150);
+
   /// Do mais novo para o mais antigo: um pode sair do ar, ou não valer para a chave.
   static const _hearing = ['gemini-transcribe-1', 'gemini-3.5-transcribe'];
-  static const _seeing = ['gemini-3.8-flash', 'gemini-3.5-flash'];
+  /// Melhor modelo grátis disponível na API do Gemini primeiro, com reservas grátis.
+  static const _seeing = ['gemini-helium', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash'];
+
+  /// Quantos quadros por segundo mostrar ao Gemini para enxergar o máximo possível
+  /// sem estourar o limite da chave grátis. Até 2 minutos vai a 12 qps (1 quadro a
+  /// cada 83 ms); acima de 3 minutos o vídeo vai em janelas a 6 qps.
+  static double videoWatchFps(Duration duration) {
+    final seconds = duration.inMilliseconds / 1000;
+    if (seconds <= 120) return 12;
+    if (seconds <= _singleWindow.inSeconds) return double.parse((1440 / seconds).clamp(8.0, 12.0).toStringAsFixed(1));
+    return 6;
+  }
+
+  /// Divide um vídeo comprido em janelas para o Gemini sempre ver muitos quadros por segundo.
+  static List<({Duration from, Duration to})> videoWindows(Duration duration) {
+    if (duration <= Duration.zero) return const [];
+    if (duration <= _singleWindow) return [(from: Duration.zero, to: duration)];
+    final result = <({Duration from, Duration to})>[];
+    for (var from = Duration.zero; from < duration; from += watchWindow) {
+      final to = from + watchWindow < duration ? from + watchWindow : duration;
+      result.add((from: from, to: to));
+    }
+    return result;
+  }
 
   final String _key;
   final String address;
@@ -87,6 +118,12 @@ class Gemini {
 
   /// Quanto esperar antes de tentar de novo quando ele está ocupado.
   final Duration breath;
+
+  /// Quanto esperar entre conferências enquanto o Google prepara um vídeo enviado.
+  final Duration pollInterval;
+
+  /// Até quantos bytes mandar o vídeo direto no pedido.
+  final int inlineVideoLimit;
 
   final _http = HttpClient()..connectionTimeout = const Duration(seconds: 15);
   bool _closed = false;
@@ -99,6 +136,12 @@ class Gemini {
 
   /// Confere se a chave funciona, sem mandar nada da pessoa.
   Future<void> check() => _send('GET', 'models?pageSize=1', null);
+
+  Uri _uploadUri() {
+    final uri = Uri.parse(address);
+    final segments = [for (final part in uri.pathSegments) if (part.isNotEmpty) part];
+    return uri.replace(pathSegments: ['upload', ...segments, 'files']);
+  }
 
   Future<Map<String, dynamic>> _send(String method, String path, Map<String, Object?>? body) async {
     for (var attempt = 1; ; attempt++) {
@@ -126,6 +169,7 @@ class Gemini {
       }
       if (_closed) throw const GeminiProblem('Cancelado.');
       if (status == 200) {
+        if (text.trim().isEmpty) return const {};
         try {
           return jsonDecode(text) as Map<String, dynamic>;
         } on Object {
@@ -145,13 +189,22 @@ class Gemini {
     }
   }
 
-  Future<List<Map<String, dynamic>>> _ask(List<String> models, Map<String, Object?> body) async {
+  Future<List<Map<String, dynamic>>> _ask(List<String> models, Map<String, Object?> body,
+      {Map<String, Object?>? fallbackBody}) async {
     for (final model in models) {
-      final Map<String, dynamic> answer;
+      Map<String, dynamic> answer;
       try {
         answer = await _send('POST', 'models/$model:generateContent', body);
-      } on _Refused {
-        continue;
+      } on _Refused catch (refused) {
+        if (refused.status == 400 && fallbackBody != null) {
+          try {
+            answer = await _send('POST', 'models/$model:generateContent', fallbackBody);
+          } on _Refused {
+            continue;
+          }
+        } else {
+          continue;
+        }
       }
       final candidates = answer['candidates'];
       if (candidates case [{'content': {'parts': final List<dynamic> parts}}, ...]) {
@@ -245,11 +298,173 @@ class Gemini {
   /// Responde a [question] no formato de [schema].
   Future<Object?> decide(String question, Map<String, Object?> schema) => _json([{'text': question}], schema);
 
-  Future<Object?> _json(List<Map<String, Object?>> parts, Map<String, Object?> schema) async {
-    final answer = await _ask(_seeing, {
-      'contents': [{'role': 'user', 'parts': parts}],
+  /// Mostra o [video] inteiro ao Gemini, em [fps] quadros por segundo (dividindo
+  /// em janelas quando o vídeo é comprido), e devolve a resposta JSON de cada janela.
+  Future<List<Object?>> watchVideoWindows(
+    File video, {
+    required Duration duration,
+    required double fps,
+    required String Function(Duration from, Duration to, int window, int total) promptFor,
+    required Map<String, Object?> schema,
+    String mimeType = 'video/mp4',
+  }) async {
+    final windows = videoWindows(duration);
+    if (windows.isEmpty) return const [];
+    final size = await video.length();
+    final results = <Object?>[];
+
+    if (windows.length == 1 && size <= inlineVideoLimit) {
+      final data = base64Encode(await video.readAsBytes());
+      final prompt = promptFor(windows.single.from, windows.single.to, 1, 1);
+      final basePart = <String, Object?>{
+        'inlineData': {'mimeType': mimeType, 'data': data},
+        'videoMetadata': {'fps': fps},
+      };
+      results.add(await _json(
+        [{...basePart, 'mediaProcessing': 'STATIC'}, {'text': prompt}],
+        schema,
+        fallbackParts: [basePart, {'text': prompt}],
+      ));
+      return results;
+    }
+
+    final uploaded = await _uploadVideo(video, mimeType);
+    try {
+      for (final (index, window) in windows.indexed) {
+        if (_closed) throw const GeminiProblem('Cancelado.');
+        final prompt = promptFor(window.from, window.to, index + 1, windows.length);
+        final metadata = <String, Object?>{
+          'fps': fps,
+          if (windows.length > 1) 'startOffset': _offset(window.from),
+          if (windows.length > 1) 'endOffset': _offset(window.to),
+        };
+        final basePart = <String, Object?>{
+          'fileData': {'mimeType': mimeType, 'fileUri': uploaded.uri},
+          'videoMetadata': metadata,
+        };
+        results.add(await _json(
+          [{...basePart, 'mediaProcessing': 'STATIC'}, {'text': prompt}],
+          schema,
+          fallbackParts: [basePart, {'text': prompt}],
+        ));
+      }
+      return results;
+    } finally {
+      await _deleteFile(uploaded.name);
+    }
+  }
+
+  static String _offset(Duration time) => '${(time.inMilliseconds / 1000).toStringAsFixed(3)}s';
+
+  /// Envia um vídeo para a Files API do Google (envio resumível) e espera ele ficar ACTIVE.
+  Future<({String name, String uri})> _uploadVideo(File file, String mimeType) async {
+    final length = await file.length();
+    final String uploadUrl;
+    try {
+      final start = await _http.openUrl('POST', _uploadUri());
+      start.headers.set('x-goog-api-key', _key);
+      start.headers.set('X-Goog-Upload-Protocol', 'resumable');
+      start.headers.set('X-Goog-Upload-Command', 'start');
+      start.headers.set('X-Goog-Upload-Header-Content-Length', '$length');
+      start.headers.set('X-Goog-Upload-Header-Content-Type', mimeType);
+      final meta = utf8.encode(jsonEncode({'file': {'display_name': 'video.mp4'}}));
+      start.headers.contentType = ContentType.json;
+      start.contentLength = meta.length;
+      start.add(meta);
+      final response = await start.close().timeout(patience);
+      final body = await utf8.decodeStream(response).timeout(patience);
+      if (_closed) throw const GeminiProblem('Cancelado.');
+      if (response.statusCode == 401 || response.statusCode == 403 || response.statusCode == 400 && body.contains('API_KEY')) {
+        throw const GeminiProblem('O Gemini não aceitou a chave. Confira nos Ajustes.');
+      }
+      if (response.statusCode == 429) throw const GeminiProblem('A chave do Gemini chegou no limite de uso por agora.');
+      final location = response.headers.value('x-goog-upload-url');
+      if (response.statusCode != 200 || location == null || location.isEmpty) {
+        throw const GeminiProblem('Não consegui enviar o vídeo para o Gemini.');
+      }
+      uploadUrl = location;
+    } on GeminiProblem {
+      rethrow;
+    } on TimeoutException {
+      throw const GeminiProblem('O Gemini demorou demais para responder.');
+    } on Object {
+      throw const GeminiProblem('Não consegui falar com o Gemini. Confira a internet.');
+    }
+
+    final Map<String, dynamic> info;
+    try {
+      final upload = await _http.openUrl('POST', Uri.parse(uploadUrl));
+      upload.headers.set('X-Goog-Upload-Offset', '0');
+      upload.headers.set('X-Goog-Upload-Command', 'upload, finalize');
+      upload.contentLength = length;
+      await upload.addStream(file.openRead());
+      final response = await upload.close().timeout(patience);
+      final text = await utf8.decodeStream(response).timeout(patience);
+      if (_closed) throw const GeminiProblem('Cancelado.');
+      if (response.statusCode != 200) throw const GeminiProblem('Não consegui enviar o vídeo para o Gemini.');
+      final parsed = jsonDecode(text);
+      if (parsed is! Map<String, dynamic>) throw const GeminiProblem('O Gemini respondeu algo que não entendi.');
+      info = parsed['file'] is Map<String, dynamic> ? parsed['file'] as Map<String, dynamic> : parsed;
+    } on GeminiProblem {
+      rethrow;
+    } on TimeoutException {
+      throw const GeminiProblem('O Gemini demorou demais para responder.');
+    } on Object {
+      throw const GeminiProblem('Não consegui enviar o vídeo para o Gemini.');
+    }
+
+    final name = '${info['name'] ?? ''}';
+    final uri = '${info['uri'] ?? ''}';
+    if (name.isEmpty || uri.isEmpty) throw const GeminiProblem('O Gemini respondeu algo que não entendi.');
+
+    var state = '${info['state'] ?? 'ACTIVE'}';
+    final deadline = DateTime.now().add(patience);
+    while (state == 'PROCESSING') {
+      if (_closed) {
+        await _deleteFile(name);
+        throw const GeminiProblem('Cancelado.');
+      }
+      if (DateTime.now().isAfter(deadline)) {
+        await _deleteFile(name);
+        throw const GeminiProblem('O Gemini demorou demais para preparar o vídeo.');
+      }
+      await Future<void>.delayed(pollInterval);
+      if (_closed) {
+        await _deleteFile(name);
+        throw const GeminiProblem('Cancelado.');
+      }
+      final polled = await _send('GET', name, null);
+      final current = polled['file'] is Map<String, dynamic> ? polled['file'] as Map<String, dynamic> : polled;
+      state = '${current['state'] ?? 'ACTIVE'}';
+    }
+    if (state == 'FAILED') {
+      await _deleteFile(name);
+      throw const GeminiProblem('O Gemini não conseguiu abrir o vídeo.');
+    }
+    return (name: name, uri: uri);
+  }
+
+  /// Apaga o arquivo temporário do servidor do Google depois de usar.
+  Future<void> _deleteFile(String name) async {
+    if (name.isEmpty) return;
+    try {
+      final request = await _http.openUrl('DELETE', Uri.parse('$address/$name'));
+      request.headers.set('x-goog-api-key', _key);
+      final response = await request.close().timeout(const Duration(seconds: 15));
+      await response.drain<void>();
+    } on Object {
+      // Melhor esforço: o arquivo expira sozinho em 48 horas.
+    }
+  }
+
+  Future<Object?> _json(List<Map<String, Object?>> parts, Map<String, Object?> schema,
+      {List<Map<String, Object?>>? fallbackParts}) async {
+    Map<String, Object?> body(List<Map<String, Object?>> items) => {
+      'contents': [{'role': 'user', 'parts': items}],
       'generationConfig': {'responseMimeType': 'application/json', 'responseSchema': schema},
-    });
+    };
+    final answer = await _ask(_seeing, body(parts),
+      fallbackBody: fallbackParts == null ? null : body(fallbackParts));
     try {
       return jsonDecode([for (final part in answer) if (part['thought'] != true) part['text'] ?? ''].join());
     } on FormatException {

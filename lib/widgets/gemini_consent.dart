@@ -7,10 +7,10 @@ enum GeminiUse {
   sound('Usar o Gemini para escutar?',
     'O som da sua fala vai para o Google, que escuta bem mais rápido que o celular.', 'Escutar só no celular'),
   pictures('Usar o Gemini para enxergar o vídeo?',
-    'Algumas fotos tiradas do seu vídeo vão para o Google, que diz onde está o assunto para o zoom ir nele.', 'Zoom sempre no meio'),
+    'Uma versão reduzida do seu vídeo e fotos dele vão para o Google, que enxerga as cenas para acertar o zoom e escolher os efeitos sonoros com o volume certo.', 'Sem enxergar o vídeo'),
   style('Usar o Gemini para seguir o seu estilo?',
     'O texto que você escreveu sobre o seu estilo e tudo o que foi falado neste vídeo, por escrito, vão para o Google. '
-        'É ele que decide onde cortar e onde pôr zoom e transição.', 'Montar do jeito de sempre');
+        'É ele que decide onde cortar e onde pôr zoom, transição e efeitos.', 'Montar do jeito de sempre');
 
   const GeminiUse(this.question, this.text, this.no);
   final String question;
