@@ -2,7 +2,7 @@
 
 Aplicativo Flutter Android-first para editar vídeos e narrações com processamento local.
 
-## Estado atual — versão 0.16.0
+## Estado atual — versão 0.17.0
 
 - Tela inicial com “Criar vídeo” e “Só áudio”, e os projetos em quadradinhos com capa e duração (`pages/home_page.dart`, `project_covers.dart`). Projetos de versões anteriores abrem nas telas antigas, sem mudança.
 - Editor com linha do tempo (`lib/studio/`): vários vídeos e fotos em fila, narração e música embaixo, vídeos e imagens por cima, dividir, aparar pela borda, trocar de lugar, volume, formato da tela, desfazer e refazer. Tudo fica em `studio.json`, e nada mexe nos arquivos originais.
@@ -74,7 +74,7 @@ O plugin Whisper exige Android API 24 ou superior. `tool/preparar_android.py` co
 
 ## Voz que narra
 
-`tool/voz/monta.sh` monta os pacotes: `motor-<processador>.gz` (ONNX Runtime e a ponte `voz.c` com o eSpeak NG) e `voz-<nome>.gz`. O app confere tamanho e impressão digital de cada um antes de abrir, e o workflow `Vozes` confere que o que ele monta é o que o app espera.
+`tool/voz/monta.sh` monta os pacotes: `motor-<processador>.gz` (ONNX Runtime e a ponte `voz.c` com o eSpeak NG) e `voz-<nome>.gz`. O app confere tamanho e impressão digital de cada um antes de abrir, e o workflow `Vozes` monta, confere e publica na página de versões `vozes` o que ainda não estiver lá, antes de a atualização sair. O nome de cada pacote leva a impressão digital dele: nada publicado é trocado, e quem tem um app antigo continua achando a sua voz. Não apague essa página.
 
 Para pôr uma voz nova do Piper: uma linha em `tool/voz/vozes.json` e outra em `lib/narrator/voice_catalog.dart`, com o que o workflow mostrar. Só o código muda, então ela chega pela atualização pequena.
 
@@ -82,7 +82,7 @@ De quem é cada peça:
 
 - eSpeak NG e os dados dele: GPL-3.0. Por isso o código deste app precisa continuar aberto.
 - ONNX Runtime: MIT.
-- Voz Faber, do Piper: gravações CC0, a partir de um modelo treinado com o Hi-Fi TTS (CC BY 4.0).
+- Voz Faber, do Piper: gravações CC0, a partir de um modelo treinado com o Hi-Fi TTS, da NVIDIA (CC BY 4.0).
 - Lista de acentos, feita com o wordfreq: CC BY-SA 4.0.
 
 ## Testes automatizados

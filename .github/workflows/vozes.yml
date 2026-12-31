@@ -1,20 +1,37 @@
-# Monta os pacotes da voz que narra e confere com o que o app espera
-# (lib/narrator/voice_catalog.dart). Ainda não publica nada.
+# Monta os pacotes da voz que narra, confere com o que o app espera
+# (lib/narrator/voice_catalog.dart) e publica os que faltam na página de versões
+# "vozes", de onde o app baixa. O Android APK chama isto antes de publicar.
 name: Vozes
 on:
   push:
     branches: [voz]
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: vozes-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
+  falta:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      falta: ${{ steps.ver.outputs.falta }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: ver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 tool/voz/confere.py nomes | sort > /tmp/pede.txt
+          gh release view vozes --json assets --jq '.assets[].name' | sort > /tmp/tem.txt || true
+          falta=$(comm -23 /tmp/pede.txt /tmp/tem.txt | tr '\n' ' ')
+          echo "falta publicar: ${falta:-nada}"
+          echo "falta=$falta" >> "$GITHUB_OUTPUT"
+
   pacotes:
+    needs: falta
+    if: needs.falta.outputs.falta
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -28,9 +45,9 @@ jobs:
           sudo apt-get update -q > /dev/null; sudo apt-get install -yq ninja-build ffmpeg > /dev/null
           python3 -m pip install -q numpy==2.6.0 onnx==1.24.0 onnxruntime==1.32.0 wordfreq==3.1.1
           tool/voz/monta.sh /tmp/vozes
-          ls -lR /tmp/vozes
+          python3 tool/voz/confere.py /tmp/vozes /tmp/publicar
       - uses: actions/upload-artifact@v7
-        with: {name: vozes, path: /tmp/vozes, retention-days: 30}
+        with: {name: vozes, path: /tmp/publicar, retention-days: 7}
       - name: Speak on this computer
         run: |
           flutter pub get --enforce-lockfile > /dev/null
@@ -39,6 +56,8 @@ jobs:
 
   # O mesmo tipo de processador dos celulares.
   arm:
+    needs: falta
+    if: needs.falta.outputs.falta
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 40
     steps:
@@ -56,15 +75,29 @@ jobs:
           mkdir -p /tmp/fala
           VOZES=/tmp/vozes SAIDA=/tmp/fala flutter test --no-pub -r expanded tool/voz/fala_test.dart
 
-  testes:
+  publicar:
+    needs: [falta, pacotes, arm]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 10
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with: {channel: stable, flutter-version: 3.47.9, cache: true}
-      - run: |
-          sudo apt-get update -q > /dev/null; sudo apt-get install -yq ffmpeg > /dev/null
-          flutter pub get --enforce-lockfile > /dev/null
-          flutter analyze --no-pub
-          flutter test --no-pub
+      - uses: actions/download-artifact@v8
+        with: {name: vozes, path: vozes}
+      - name: Publish what is missing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FALTA: ${{ needs.falta.outputs.falta }}
+        run: |
+          # Nunca vira a "versão mais nova", que é onde o app procura atualização.
+          gh release view vozes > /dev/null 2>&1 || gh release create vozes --target "$GITHUB_SHA" --latest=false \
+            --title "Vozes do Editor Automático" --notes "O app baixa daqui a voz que narra. Não apague: sem esta página, a voz não baixa. Licenças: eSpeak NG, GPL-3.0; ONNX Runtime, MIT; voz Faber, do Piper, CC0, a partir de um modelo treinado com o Hi-Fi TTS, da NVIDIA, CC BY 4.0; acentos do wordfreq, CC BY-SA 4.0. O código para montar tudo está em tool/voz."
+          cd vozes
+          for nome in $FALTA; do gh release upload vozes "$nome"; done
+          # O que o celular vai receber, pelo endereço que ele usa.
+          for nome in $FALTA; do
+            curl -fsSL --retry 5 --retry-all-errors "https://github.com/$GH_REPO/releases/download/vozes/$nome" | cmp - "$nome"
+            echo "no ar: $nome"
+          done

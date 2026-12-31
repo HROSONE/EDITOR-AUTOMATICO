@@ -44,8 +44,9 @@ void main() {
   });
 
   VoiceFile file(String name, Map<String, String> files) {
-    final bytes = served[name] = _pack(files);
-    return VoiceFile(name, bytes.length, '${sha256.convert(bytes)}');
+    final bytes = _pack(files), file = VoiceFile(name, bytes.length, '${sha256.convert(bytes)}');
+    served[file.asset] = bytes;
+    return file;
   }
   NarratorVoice voice(VoiceFile file) => NarratorVoice(id: 'a', name: 'A', about: '', credit: '', file: file);
   VoiceShelf shelf(VoiceFile? engine) => VoiceShelf(directory: Directory('${folder.path}/v'), address: 'http://127.0.0.1:${server.port}', engine: engine);
@@ -63,7 +64,8 @@ void main() {
     final at = await s.folders(one);
     expect(File('${at.engine}/dados/pt').readAsStringSync(), 'ção');
     expect(await s.fetch(two), isTrue);
-    expect(asked, ['motor-x.gz', 'voz-um.gz', 'voz-dois.gz']);
+    expect(asked, [engine.asset, one.file.asset, two.file.asset]);
+    expect(engine.asset, matches(RegExp(r'^motor-x-[0-9a-f]{8}\.gz$')));
     final later = shelf(engine);
     await later.look();
     expect(later.has(one) && later.has(two), isTrue);
@@ -84,7 +86,7 @@ void main() {
 
   test('arquivo errado, sem internet e processador sem voz dizem o que houve', () async {
     final engine = file('motor-x.gz', {'a': 'b'}), one = voice(file('voz-um.gz', {'voz.json': '{}'}));
-    served['motor-x.gz'] = [...served['motor-x.gz']!]..[20] ^= 1;
+    served[engine.asset] = [...served[engine.asset]!]..[20] ^= 1;
     var s = shelf(engine);
     expect(await s.fetch(one), isFalse);
     expect(s.problem, contains('defeito'));

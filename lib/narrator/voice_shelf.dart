@@ -51,6 +51,12 @@ class VoiceShelf extends ChangeNotifier {
     return (engine: '$root/${engine!.folder}', voice: '$root/${voice.file.folder}');
   }
 
+  /// Os textos completos das licenças, que vêm junto com a voz.
+  Future<String?> licenses() async {
+    final file = File('${(await _root()).path}/${engine?.folder}/LICENCAS.txt');
+    return await file.exists() ? file.readAsString() : null;
+  }
+
   /// Vê o que já está no celular.
   Future<void> look() async {
     final root = await _root();
@@ -112,7 +118,7 @@ class VoiceShelf extends ChangeNotifier {
   Future<void> _install(HttpClient http, Directory root, VoiceFile file, int before, int total) async {
     final packed = File('${root.path}/${file.name}.baixando'), opened = Directory('${root.path}/${file.folder}.abrindo');
     try {
-      final request = await http.getUrl(Uri.parse('$address/${file.name}'));
+      final request = await http.getUrl(Uri.parse('$address/${file.asset}'));
       request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
       final response = await request.close();
       if (response.statusCode != HttpStatus.ok) throw HttpException('HTTP ${response.statusCode}');

@@ -169,6 +169,8 @@ while not find('Usar esta narração') and time.time() - t < 240: pass
 print(f'aberta e falada em {time.time()-t:.1f} s'); photo('09-sem-internet'); ok('fala sem internet')
 tap('Fazer a voz') if find('Fazer a voz') else None
 f = sh(f"ls -t {home}/files/narracao/*.m4a").split('\n')[0].strip(); adb('pull', f, f'{d}/2-sem-internet.m4a'); print('áudio', seconds(f'{d}/2-sem-internet.m4a'))
+tap('De quem são as vozes'); time.sleep(2); photo('09b-creditos'); tap('Ler as licenças completas'); wait('Licenças da voz', 10); time.sleep(1); photo('09c-licencas')
+assert any('GPL-3.0' in t for t in shown()), shown(); ok('os créditos e as licenças abrem'); back(); back()
 back(); sh('svc wifi enable; svc data enable'); time.sleep(6)
 
 # 4. Dentro do projeto de vídeo.

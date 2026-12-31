@@ -9,6 +9,10 @@ class VoiceFile {
 
   /// Cada versão do arquivo tem a sua pasta, para uma troca nunca misturar peças.
   String get folder => '${name.split('.').first}-${sha256.substring(0, 8)}';
+
+  /// O nome no endereço também muda com o conteúdo: quem tem um app antigo
+  /// continua achando a voz antiga.
+  String get asset => '$folder.gz';
 }
 
 /// Uma voz do app.
@@ -22,7 +26,7 @@ class NarratorVoice {
 /// com o tamanho e a impressão digital que o `vozes.yml` mostra no fim.
 const narratorVoices = [
   NarratorVoice(id: 'faber', name: 'Faber', about: 'Homem', file: VoiceFile('voz-faber.gz', 29219035, '1dbaf002c94d346317041b3b6712554b2f707aa42fb252a00b297f557dc4b40a'),
-    credit: 'Voz Faber, do projeto Piper: gravações doadas em domínio público (CC0), a partir de um modelo treinado com o Hi-Fi TTS (CC BY 4.0).'),
+    credit: 'Voz Faber, do projeto Piper: gravações doadas em domínio público (CC0). O modelo partiu de um treinado com o Hi-Fi TTS, de Evelina Bakhturina e outros, da NVIDIA (CC BY 4.0, creativecommons.org/licenses/by/4.0), e foi reduzido para caber no celular.'),
 ];
 
 /// A parte que faz qualquer voz falar, uma para cada tipo de processador.
@@ -35,7 +39,7 @@ VoiceFile? get voiceEngine => voiceEngines[switch (Abi.current()) {
   Abi.androidArm64 => 'arm64-v8a', Abi.androidX64 => 'x86_64', _ => ''}];
 
 const voiceCredits = [
-  'Pronúncia: eSpeak NG, de licença GPL-3.0.',
-  'Acentos que faltam no texto: wordfreq, de licença CC BY-SA 4.0.',
+  'Pronúncia: eSpeak NG, de licença GPL-3.0. O código dele e o deste app são abertos: github.com/espeak-ng/espeak-ng e github.com/HROSONE/EDITOR-AUTOMATICO.',
+  'Acentos que faltam no texto: wordfreq, de Robyn Speer, de licença CC BY-SA 4.0 (creativecommons.org/licenses/by-sa/4.0).',
   'A voz roda com o ONNX Runtime, da Microsoft, de licença MIT.',
 ];

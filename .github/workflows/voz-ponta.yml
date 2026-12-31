@@ -34,7 +34,7 @@ jobs:
             /tmp/t/novo.apk
             /tmp/t/antigo.apk
             /tmp/t/cena um.mp4
-          key: voz-${{ hashFiles('lib/**', 'pubspec.lock', 'tool/voz/*.c', 'tool/voz/*.txt', 'tool/voz/*.sh', 'tool/voz/pacote.py', 'tool/voz/*.json') }}
+          key: voz-${{ hashFiles('lib/**', 'pubspec.lock', 'tool/voz/*.c', 'tool/voz/*.txt', 'tool/voz/*.sh', 'tool/voz/pacote.py', 'tool/voz/confere.py', 'tool/voz/*.json') }}
       - name: Voice packs
         if: steps.feito.outputs.cache-hit != 'true'
         run: |
@@ -42,7 +42,7 @@ jobs:
           python3 -m pip install -q numpy==2.6.0 onnx==1.24.0 onnxruntime==1.32.0 wordfreq==3.1.1
           mkdir -p /tmp/t/telas /tmp/t/pacote
           tool/voz/monta.sh /tmp/t/vozes > /tmp/monta.txt 2>&1 || { tail -50 /tmp/monta.txt; exit 1; }
-          cp /tmp/t/vozes/*.gz /tmp/t/pacote/
+          python3 tool/voz/confere.py /tmp/t/vozes /tmp/t/pacote
       - name: Build the published version and this one
         if: steps.feito.outputs.cache-hit != 'true'
         timeout-minutes: 45
@@ -92,10 +92,10 @@ jobs:
           python3 -m pip install -q faster-whisper
           python3 - <<'F'
           from faster_whisper import WhisperModel
-          import glob
+          import glob, subprocess, numpy
           model = WhisperModel('small', device='cpu', compute_type='int8')
           for f in sorted(glob.glob('/tmp/t/*.m4a')):
-              print('OUVIU', f, ' '.join(s.text.strip() for s in model.transcribe(f, language='pt')[0]))
+              print('OUVIU', f, ' '.join(s.text.strip() for s in model.transcribe(numpy.frombuffer(subprocess.run(['ffmpeg', '-v', 'error', '-i', f, '-ar', '16000', '-ac', '1', '-f', 'f32le', '-'], capture_output=True, check=True).stdout, numpy.float32), language='pt')[0]))
           F
       - name: Pictures and sounds in the log
         if: always()

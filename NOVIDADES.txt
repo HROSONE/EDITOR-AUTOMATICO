@@ -1,1 +1,1 @@
-Três coisas novas: velocidade de cada vídeo, seguir um personagem e, em Ajustes, o seu estilo de vídeo para a IA montar do seu jeito.
+Agora o app narra o que você escreve: toque em Só áudio ou em Música ou voz e escolha “Escrever e o app fala”. A voz baixa uma vez (43 MB) e depois funciona sem internet.

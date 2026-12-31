@@ -188,6 +188,17 @@ class _VoicePageState extends State<VoicePage> with WidgetsBindingObserver {
   }
 
   static String _time(Duration value) => '${value.inMinutes}:${(value.inSeconds % 60).toString().padLeft(2, '0')}';
+  Future<void> _licenses() async {
+    final text = await _shelf.licenses();
+    if (!mounted || text == null) return;
+    final parts = text.split(RegExp(r'\n\s*\n'));
+    unawaited(Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => Scaffold(
+      appBar: AppBar(title: const Text('Licenças da voz')),
+      body: SafeArea(child: ListView.builder(padding: const EdgeInsets.all(20), itemCount: parts.length,
+        itemBuilder: (_, i) => Padding(padding: const EdgeInsets.only(bottom: 12),
+          child: Text(parts[i], style: const TextStyle(color: Palette.muted, fontSize: 13, height: 1.4)))))))));
+  }
+
   static String _size(int bytes) => '${(bytes / 1000000).ceil()} MB';
 
   void _credits() => showModalBottomSheet<void>(context: context, backgroundColor: Palette.surface, showDragHandle: true, isScrollControlled: true,
@@ -196,6 +207,9 @@ class _VoicePageState extends State<VoicePage> with WidgetsBindingObserver {
         const Text('De quem são as vozes', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
         for (final line in [for (final voice in widget.voices) voice.credit, ...voiceCredits]) Padding(padding: const EdgeInsets.only(top: 12),
           child: Text(line, style: const TextStyle(color: Palette.muted, height: 1.4))),
+        // Os textos chegam junto com a primeira voz.
+        if (widget.voices.any(_shelf.has)) Padding(padding: const EdgeInsets.only(top: 8), child: TextButton(
+          onPressed: _licenses, style: TextButton.styleFrom(padding: EdgeInsets.zero), child: const Text('Ler as licenças completas'))),
       ]))));
 
   Widget _title(String text) => Padding(padding: const EdgeInsets.fromLTRB(20, 18, 20, 8),
