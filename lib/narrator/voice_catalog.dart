@@ -21,14 +21,14 @@ class NarratorVoice {
 /// Para pôr uma voz nova: a receita dela em `tool/voz/vozes.json` e uma linha aqui,
 /// com o tamanho e a impressão digital que o `vozes.yml` mostra no fim.
 const narratorVoices = [
-  NarratorVoice(id: 'faber', name: 'Faber', about: 'Homem', file: VoiceFile('voz-faber.gz', 0, '00000000'),
+  NarratorVoice(id: 'faber', name: 'Faber', about: 'Homem', file: VoiceFile('voz-faber.gz', 29219035, '1dbaf002c94d346317041b3b6712554b2f707aa42fb252a00b297f557dc4b40a'),
     credit: 'Voz Faber, do projeto Piper: gravações doadas em domínio público (CC0), a partir de um modelo treinado com o Hi-Fi TTS (CC BY 4.0).'),
 ];
 
 /// A parte que faz qualquer voz falar, uma para cada tipo de processador.
 const voiceEngines = {
-  'arm64-v8a': VoiceFile('motor-arm64-v8a.gz', 0, '00000000'),
-  'x86_64': VoiceFile('motor-x86_64.gz', 0, '00000000'),
+  'arm64-v8a': VoiceFile('motor-arm64-v8a.gz', 13500587, 'd56d93a100363dcad6cddae31ac433d1aeeab1324f673b47c03fdea51c48b503'),
+  'x86_64': VoiceFile('motor-x86_64.gz', 15572051, '226516305b8a19bf3b04567c6355014d5247358d3dbfd9f1a82fa99abcf1ff2a'),
 };
 
 VoiceFile? get voiceEngine => voiceEngines[switch (Abi.current()) {

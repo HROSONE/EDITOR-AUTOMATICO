@@ -9,6 +9,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:video_player/video_player.dart';
 
 import '../pages/record_page.dart';
+import '../pages/voice_page.dart';
 import '../services/voice_recorder.dart';
 import '../widgets/edit_caption_dialog.dart';
 import '../widgets/gemini_consent.dart';
@@ -31,7 +32,7 @@ import 'studio_project.dart';
 import 'studio_stage.dart';
 import 'timeline_view.dart';
 
-enum _NewSound { record, voice, music }
+enum _NewSound { record, write, voice, music }
 
 typedef PickedFile = ({String path, String name});
 
@@ -234,6 +235,9 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
         ListTile(leading: const Icon(Icons.mic, color: Palette.red, size: 30), title: const Text('Gravar narração'),
           subtitle: const Text('Você fala agora, e a voz entra no vídeo.'),
           onTap: () => Navigator.pop(context, _NewSound.record)),
+        ListTile(leading: const Icon(Icons.record_voice_over, color: Palette.caption, size: 30), title: const Text('Escrever e o app fala'),
+          subtitle: const Text('Você escreve o texto, e uma voz do app narra.'),
+          onTap: () => Navigator.pop(context, _NewSound.write)),
         ListTile(leading: const Icon(Icons.graphic_eq, color: Palette.voice, size: 30), title: const Text('Narração pronta'),
           subtitle: const Text('Uma voz que já está no celular. Dá para cortar as pausas e fazer a legenda dela.'),
           onTap: () => Navigator.pop(context, _NewSound.voice)),
@@ -244,6 +248,7 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
       ])));
     if (choice == null || !mounted) return;
     if (choice == _NewSound.record) return _recordVoice();
+    if (choice == _NewSound.write) return _writeVoice();
     final voice = choice == _NewSound.voice;
     final picked = await _choose<PickedFile>(widget.picker.sound);
     if (!mounted) return;
@@ -262,6 +267,12 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
     await _tell(_c.addSound(recorded.file, voice: true));
     // Se não entrou, a gravação continua guardada para tentar de novo.
     if (_c.project.sounds.length > before) await recorded.take.discard();
+  }
+
+  Future<void> _writeVoice() async {
+    unawaited(_c.player.pause());
+    final spoken = await writeNarration(context, _c.files.tools);
+    if (spoken != null && mounted) await _tell(_c.addSound(spoken, voice: true));
   }
 
   /// A tesoura pergunta: montar o vídeo todo ou só cortar as pausas.
