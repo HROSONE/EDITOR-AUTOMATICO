@@ -115,6 +115,13 @@ void main() {
       expect(removed('Então o ladrão pegou o carro e fugiu | O ladrão pegou o carro, fugiu de noite e sumiu.'), hasLength(1));
     });
 
+    test('quem recomeça com uma palavrinha a mais na frente também sai', () {
+      expect(removed('Hoje ele finalmente... | E hoje ele finalmente abriu a loja nova.'), ['Hoje ele finalmente...']);
+      expect(removed('Hoje ele finalmente | E hoje ele finalmente abriu a loja nova.'), ['Hoje ele finalmente']);
+      expect(removed('Ele tinha razão. | E ele tinha razão mesmo.'), isEmpty);
+      expect(removed('Ele gostava dela, | e ele gostava do mar.'), isEmpty);
+    });
+
     test('quem volta duas frases atrás perde as duas', () {
       expect(removed('O navio saiu do porto. O capitão olhou | O navio saiu do porto. O capitão olhou para trás.')
         .join(' '), 'O navio saiu do porto. O capitão olhou');

@@ -78,6 +78,16 @@ void main() {
     expect(jsonEncode(body), contains('"mimeType":"audio/flac","data":"AQID"'));
   });
 
+  test('palavras que vêm com a mesma hora ficam na ordem em que foram ditas', () async {
+    // Mais de 32: daí em diante o sort do Dart embaralha os empates.
+    final said = [for (var i = 0; i < 80; i++) 'palavra$i'];
+    answer = (_, __) => (200, parts([{'text': said.join(' '), 'audioTranscription': {'words': [
+      for (final (i, word) in said.indexed) {'word': word, 'startOffset': '${i ~/ 4}s', 'endOffset': '${i ~/ 4 + 1}s'},
+    ]}}]));
+    final cues = await gemini.transcribe(Uint8List(1), 'audio/flac');
+    expect([for (final cue in cues) ...splitWords(cue.text)], said);
+  });
+
   test('passa para o outro modelo quando um não existe, e espera quando está ocupado', () async {
     answer = (count, _) => count == 1 ? (404, 'não existe') : count == 2 ? (503, 'ocupado') : (200, parts([]));
     expect(await gemini.transcribe(Uint8List(1), 'audio/wav'), isEmpty);

@@ -350,7 +350,8 @@ Duration _startOf(CaptionWord word, List<TimeRange> speech) {
   }
   // As duas vezes começam iguais, fora uma palavrinha.
   var begins = straight;
-  if (straight == 0 && n >= 4 && again.length > 1) {
+  // Com só três palavras, a tentativa tem que ter parado no meio e voltar inteira.
+  if (straight == 0 && (n >= 4 || n == 3 && !ended && run(0, 1) == n) && again.length > 1) {
     if (_small(again[0])) begins = max(begins, run(0, 1));
     if (_small(first[0])) begins = max(begins, run(1, 0));
   }

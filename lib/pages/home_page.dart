@@ -19,7 +19,6 @@ import '../widgets/share_app_sheet.dart';
 import '../widgets/update_banner.dart';
 import 'narration_page.dart';
 import 'record_page.dart';
-import 'voice_page.dart';
 import 'settings_page.dart';
 import 'video_editor_page.dart';
 
@@ -35,8 +34,6 @@ class EditorHomePage extends StatefulWidget {
 }
 
 enum _Busy { none, video, audio }
-
-enum _NewAudio { record, write, file }
 
 class _EditorHomePageState extends State<EditorHomePage> {
   final _store = ProjectStore();
@@ -149,31 +146,21 @@ class _EditorHomePageState extends State<EditorHomePage> {
 
   Future<void> _createAudio() async {
     if (_busy != _Busy.none) return;
-    final choice = await showModalBottomSheet<_NewAudio>(
+    final record = await showModalBottomSheet<bool>(
       context: context, backgroundColor: Palette.surface, showDragHandle: true, isScrollControlled: true,
       builder: (context) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
         ListTile(leading: const Icon(Icons.mic, color: Palette.red, size: 30), title: const Text('Gravar agora'),
           subtitle: const Text('Você fala, e depois o app corta as pausas e tira as frases repetidas.'),
-          onTap: () => Navigator.pop(context, _NewAudio.record)),
-        ListTile(leading: const Icon(Icons.record_voice_over, color: Palette.caption, size: 30), title: const Text('Escrever e o app fala'),
-          subtitle: const Text('Você escreve o texto, e uma voz do app narra.'),
-          onTap: () => Navigator.pop(context, _NewAudio.write)),
+          onTap: () => Navigator.pop(context, true)),
         ListTile(leading: const Icon(Icons.graphic_eq, color: Palette.voice, size: 30), title: const Text('Escolher um áudio'),
           subtitle: const Text('Uma gravação que já está no celular.'),
-          onTap: () => Navigator.pop(context, _NewAudio.file)),
+          onTap: () => Navigator.pop(context, false)),
         const SizedBox(height: 12),
       ])));
-    if (choice == null || !mounted) return;
+    if (record == null || !mounted) return;
     setState(() { _busy = _Busy.audio; _error = null; });
     try {
-      if (choice == _NewAudio.write) {
-        final spoken = await writeNarration(context, _tools);
-        if (spoken == null) return;
-        final project = await _keepAudio(File(spoken.path), spoken.name, 'm4a');
-        if (mounted) await _open(project);
-        return;
-      }
-      if (choice == _NewAudio.record) {
+      if (record) {
         final recorded = await recordVoice(context, _tools, microphone: widget.microphone);
         if (recorded == null) return;
         final project = await _keepAudio(File(recorded.file.path), recorded.file.name, 'm4a');

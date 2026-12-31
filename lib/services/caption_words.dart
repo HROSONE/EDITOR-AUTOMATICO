@@ -1,5 +1,14 @@
 import 'edit_timeline.dart';
 
+/// Pela hora de [start]. O que começa junto fica como estava, o que o `sort` não
+/// garante: numa lista comprida, ele troca os empatados de lugar.
+List<T> inOrder<T>(List<T> items, Duration Function(T item) start) => [
+  for (final (_, item) in [...items.indexed]..sort((a, b) {
+    final apart = start(a.$2).compareTo(start(b.$2));
+    return apart != 0 ? apart : a.$1 - b.$1;
+  })) item,
+];
+
 /// Uma palavra e a hora em que ela é falada.
 class CaptionWord {
   const CaptionWord({required this.start, required this.end, required this.text});

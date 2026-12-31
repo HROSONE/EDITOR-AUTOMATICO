@@ -1,1 +1,1 @@
-Agora o app narra o que você escreve: toque em Só áudio ou em Música ou voz e escolha “Escrever e o app fala”. A voz baixa uma vez (43 MB) e depois funciona sem internet.
+A última palavra de cada frase não foge mais para outra legenda, e frases recomeçadas com um “E” na frente saem sozinhas. A voz que lia textos saiu do app.

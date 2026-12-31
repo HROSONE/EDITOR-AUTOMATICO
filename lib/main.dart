@@ -1,13 +1,17 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'pages/home_page.dart';
 import 'portugues.dart';
+import 'services/old_voice.dart';
 import 'studio/palette.dart';
 
 export 'services/project_store.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  unawaited(removeOldVoice());
   runApp(const EditorAutomaticoApp());
 }
 

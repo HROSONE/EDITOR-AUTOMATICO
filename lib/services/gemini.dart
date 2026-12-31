@@ -189,8 +189,7 @@ class Gemini {
     if (words.isEmpty && parts.any((part) => '${part['text'] ?? ''}'.trim().isNotEmpty)) {
       throw const GeminiProblem('O Gemini não disse a hora de cada palavra.');
     }
-    words.sort((a, b) => a.start.compareTo(b.start));
-    return cuesFromWords(words);
+    return cuesFromWords(inOrder(words, (word) => word.start));
   }
 
   /// Pontos e vírgulas podem vir só no texto corrido.

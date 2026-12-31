@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:editor_automatico/services/caption_words.dart';
 import 'package:editor_automatico/services/edit_timeline.dart';
+import 'package:editor_automatico/services/gemini.dart';
 import 'package:editor_automatico/services/listening.dart';
 import 'package:editor_automatico/services/retakes.dart';
 import 'package:editor_automatico/services/speech_engine.dart';
@@ -246,6 +247,61 @@ void main() {
   test('sem nenhuma fala achada, ouve tudo', () {
     expect(planListening(splitPhrases(Float32List(16000 * 5), const [], const [])).single.length, ms(5000));
     expect(planListening(splitPhrases(Float32List(0), const [], const [])), isEmpty);
+  });
+
+  group('a palavra vizinha de uma pausa fica na frase dela', () {
+    // Do tamanho de uma gravação de verdade: dá duas escutas, com frases que não
+    // são vizinhas encostadas uma na outra.
+    const said = ['A panela ficou no fogo a noite toda.', 'O cheiro acordou o prédio.', 'Um vizinho bateu na porta.',
+      'Ninguém ouviu porque a televisão gritava.', 'Então chamaram a dona Lúcia.', 'E veio também o porteiro.',
+      'Na cozinha a fumaça já tocava o chão.', 'Alguém lembrou de abrir a janela.', 'O gato fugiu na hora.',
+      'A tampa caiu em cima do pé.', 'O barulho espantou o menino.', 'Três homens desceram correndo pela escada.',
+      'Lá fora chovia bastante.', 'Tinha gente debaixo da marquise.', 'Só o feijão estava longe de tudo.', 'E queimou até virar carvão.'];
+    var at = 500;
+    final recording = Recording(0, [
+      for (final text in said) () {
+        final start = at, end = start + splitWords(text).fold<int>(0, (sum, word) => sum + 60 + 65 * plainWord(word).length);
+        at = end + 700;
+        return (start, end, text);
+      }(),
+    ]);
+    final whole = Recording(at, recording.phrases);
+
+    /// Escuta de verdade, e depois estica as palavras que encostam numa pausa.
+    Future<List<String>> hearing({required bool ends, bool dots = true}) async {
+      Future<List<RecognizedCue>> listen(Float32List sound, void Function(double) onProgress) async {
+        final cues = await whole.listen(sound, onProgress);
+        final words = [for (final cue in cues) ...cue.words];
+        return cuesFromWords([
+          for (final (i, word) in words.indexed) CaptionWord(
+            start: !ends && i > 0 && word.start > words[i - 1].end ? words[i - 1].end : word.start,
+            end: ends && i + 1 < words.length ? words[i + 1].start : word.end,
+            text: dots ? word.text : word.text.replaceAll('.', '')),
+        ]);
+      }
+      // Um som que lembra outro, sem ser repetição, já faz ouvir fora de ordem.
+      final heard = await hear(whole.samples, whole.speech, [
+        Restart(first: whole.speech[4], start: whole.speech[5].start, cost: 0.8),
+      ], listen: listen, longest: const Duration(minutes: 4), onPart: (_, __) {}, onProgress: (_) {});
+      expect(heard.retakes, isEmpty);
+      for (final word in [for (final cue in heard.cues) ...cue.words]) {
+        expect(word.end - word.start, greaterThan(ms(90)), reason: word.text);
+      }
+      return [for (final cue in heard.cues) ...splitWords(cue.text)];
+    }
+
+    String plain(Iterable<String> words) => words.map(plainWord).join(' ');
+    final right = plain([for (final text in said) ...splitWords(text)]);
+
+    test('quando a pausa vem contada no fim da palavra, como faz o Gemini', () async {
+      expect(plain(await hearing(ends: true)), right);
+      expect(plain(await hearing(ends: true, dots: false)), right);
+    });
+
+    test('quando a pausa vem contada no começo da seguinte, como faz o Whisper', () async {
+      expect(plain(await hearing(ends: false)), right);
+      expect(plain(await hearing(ends: false, dots: false)), right);
+    });
   });
 
   test('uma legenda que atravessa a emenda é dividida em duas', () {

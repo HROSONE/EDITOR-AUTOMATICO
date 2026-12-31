@@ -51,9 +51,11 @@ class Listening {
   List<RecognizedCue> toSource(List<RecognizedCue> cues) => [for (final (:cue, piece: _) in byPiece(cues)) cue];
 
   /// O mesmo, com o pedaço de onde veio cada uma. Uma legenda que passa de um
-  /// pedaço para outro é dividida.
-  List<({Piece piece, RecognizedCue cue})> byPiece(List<RecognizedCue> cues) {
+  /// pedaço para outro é dividida. [speech] diz onde há voz na gravação.
+  List<({Piece piece, RecognizedCue cue})> byPiece(List<RecognizedCue> cues, {List<TimeRange> speech = const []}) {
+    final voices = [for (final piece in pieces) _voiceIn(piece, speech)];
     final result = <({Piece piece, RecognizedCue cue})>[];
+    String? before;
     for (final cue in cues) {
       final words = cue.words.isNotEmpty ? cue.words : spreadWords(splitWords(cue.text), cue.start, cue.end, [
         for (final piece in pieces) TimeRange(piece.at, piece.at + piece.source.duration),
@@ -67,7 +69,8 @@ class Listening {
         group = [];
       }
       for (final word in words) {
-        final piece = _pieceOf(word.end);
+        final piece = pieces[_pieceOf(word, before, voices)];
+        before = word.text;
         if (piece != current) close();
         current = piece;
         Duration back(Duration time) {
@@ -82,19 +85,57 @@ class Listening {
     return result;
   }
 
-  /// O fim de uma palavra é certeiro ou um pouco atrasado, então o que cai logo no
-  /// começo de um pedaço ainda é do anterior.
-  Piece _pieceOf(Duration end) {
-    const late = Duration(milliseconds: 60);
-    var found = pieces.first;
-    for (final piece in pieces.skip(1)) {
-      final gap = piece.at - (found.at + found.source.duration);
-      if (end < piece.at + late - gap ~/ 3) break;
-      found = piece;
+  /// Onde há voz em [piece], nas horas desta escuta.
+  static List<TimeRange> _voiceIn(Piece piece, List<TimeRange> speech) {
+    final shift = piece.at - piece.source.start;
+    final spoken = [for (final range in _spokenIn(piece, speech)) TimeRange(range.start + shift, range.end + shift)];
+    return spoken.isEmpty ? [TimeRange(piece.at, piece.at + piece.source.duration)] : spoken;
+  }
+
+  /// O pedaço em que [word] foi dita, sendo [before] a palavra de antes dela.
+  ///
+  /// Uma palavra na emenda costuma vir com a pausa junto, e de que lado depende de
+  /// quem ouviu: o Whisper conta a pausa como começo da palavra que vem depois, e
+  /// o Gemini, como fim da que veio antes. Como os vizinhos de escuta não são
+  /// vizinhos na gravação, errar aqui joga a palavra para outra frase, longe dali.
+  /// Então vale o lado em que ela soou por um tempo que combina com o tamanho
+  /// dela, e o ponto final desempata.
+  int _pieceOf(CaptionWord word, String? before, List<List<TimeRange>> voices) {
+    final first = _nearest(word.start, voices), last = _nearest(word.end, voices);
+    if (first >= last) return last;
+    final usual = 60 + 65 * plainWord(word.text).length;
+    double oddness(int index) {
+      final heard = voices[index].fold(Duration.zero, (sum, range) {
+        final shared = _earlier(range.end, word.end) - _later(range.start, word.start);
+        return shared > Duration.zero ? sum + shared : sum;
+      });
+      return log((heard.inMilliseconds + 30) / (usual + 30)).abs();
+    }
+    final mark = (before != null && endsSentence(before) ? 1 : 0) - (endsSentence(word.text) ? 1 : 0);
+    return oddness(first) + mark <= oddness(last) ? first : last;
+  }
+
+  /// O pedaço que tem voz mais perto de [time].
+  static int _nearest(Duration time, List<List<TimeRange>> voices) {
+    var found = 0;
+    Duration? best;
+    for (final (index, ranges) in voices.indexed) {
+      final away = time < ranges.first.start ? ranges.first.start - time
+          : time > ranges.last.end ? time - ranges.last.end : Duration.zero;
+      if (best != null && away >= best) continue;
+      best = away;
+      found = index;
     }
     return found;
   }
 }
+
+/// As falas de [speech] que estão em [piece].
+List<TimeRange> _spokenIn(Piece piece, List<TimeRange> speech) => [
+  for (final item in speech)
+    if (item.end > piece.source.start && item.start < piece.source.end)
+      TimeRange(_later(item.start, piece.source.start), _earlier(item.end, piece.source.end)),
+];
 
 const _longest = Duration(milliseconds: 28500);
 const _between = Duration(milliseconds: 400);
@@ -328,11 +369,11 @@ Future<Heard> hear(Float32List samples, List<TimeRange> speech, List<Restart> hi
       onPart(done + 1, planned);
       onProgress(done / planned);
       final heard = listening.byPiece(
-        await (other ?? listen)(listening.sound(samples), (progress) => onProgress((done + progress) / planned)));
+        await (other ?? listen)(listening.sound(samples), (progress) => onProgress((done + progress) / planned)), speech: speech);
       cues.addAll([for (final (:piece, :cue) in heard) _fit(cue, piece, speech)]);
       done++;
     }
-    return cues..sort((a, b) => a.start.compareTo(b.start));
+    return inOrder(cues, (cue) => cue.start);
   }
 
   if (known != null) {
@@ -376,15 +417,15 @@ Future<Heard> hear(Float32List samples, List<TimeRange> speech, List<Restart> hi
   // nenhum, ela é ouvida em ordem, e o texto ainda é conferido.
   var cues = await run(hints.isEmpty ? planInOrder(phrases, longest: longest) : planListening(phrases, longest: longest));
   Future<List<Retake>> search() => _findRetakes(
-    [for (final cue in cues) ...cue.words]..sort((a, b) => a.start.compareTo(b.start)), speech, hints);
+    inOrder([for (final cue in cues) ...cue.words], (word) => word.start), speech, hints);
   var retakes = await search();
   final doubts = doubtfulPhrases(phrases, hints, retakes);
   if (doubts.isNotEmpty) {
     final again = await run(planListening(doubts, longest: longest), careful);
     // Se desta vez não se entendeu nada, vale o que já tinha sido ouvido.
     final better = [for (final phrase in doubts) if (cuesWithin(again, phrase).isNotEmpty) phrase];
-    cues = [...cuesOutside(cues, better), for (final phrase in better) ...cuesWithin(again, phrase)]
-      ..sort((a, b) => a.start.compareTo(b.start));
+    cues = inOrder([...cuesOutside(cues, better), for (final phrase in better) ...cuesWithin(again, phrase)],
+      (cue) => cue.start);
     final fresh = await search();
     bool overlap(TimeRange a, TimeRange b) => a.start < b.end && a.end > b.start;
     retakes = [
@@ -432,11 +473,7 @@ List<RecognizedCue> _joinSentences(List<RecognizedCue> cues) {
 /// O Whisper conta a pausa como começo da palavra que vem depois dela. Aqui cada
 /// palavra vai para dentro da fala, para se saber de que frase ela é.
 RecognizedCue _fit(RecognizedCue cue, Piece piece, List<TimeRange> speech) {
-  final spoken = [
-    for (final item in speech)
-      if (item.end > piece.source.start && item.start < piece.source.end)
-        TimeRange(_later(item.start, piece.source.start), _earlier(item.end, piece.source.end)),
-  ];
+  final spoken = _spokenIn(piece, speech);
   if (spoken.isEmpty) return cue;
   final words = fitWords(cue.words, spoken);
   return RecognizedCue(start: words.first.start, end: words.last.end, text: cue.text, confidence: cue.confidence, words: words);

@@ -2,12 +2,11 @@
 
 Aplicativo Flutter Android-first para editar vídeos e narrações com processamento local.
 
-## Estado atual — versão 0.17.0
+## Estado atual — versão 0.17.1
 
 - Tela inicial com “Criar vídeo” e “Só áudio”, e os projetos em quadradinhos com capa e duração (`pages/home_page.dart`, `project_covers.dart`). Projetos de versões anteriores abrem nas telas antigas, sem mudança.
 - Editor com linha do tempo (`lib/studio/`): vários vídeos e fotos em fila, narração e música embaixo, vídeos e imagens por cima, dividir, aparar pela borda, trocar de lugar, volume, formato da tela, desfazer e refazer. Tudo fica em `studio.json`, e nada mexe nos arquivos originais.
 - Um toque corta as pausas da narração ou da fala dos vídeos. A legenda sai da narração, se houver; se não, da fala dos vídeos (`studio_controller.dart`, `studio_ears.dart`).
-- Escrever narração: a pessoa escreve e o app fala, sem internet (`voice_page.dart` e `lib/narrator/`). A voz fica fora do instalador e é baixada uma vez, na primeira fala (cerca de 43 MB; cada voz a mais, cerca de 30 MB). O áudio entra pelo mesmo caminho da narração gravada. Sete jeitos de falar e três tons; “triste:” no começo de uma linha muda só ela.
 - Efeitos sonoros: 194 sons em 14 tipos, para escutar e pôr no ponto do vídeo (`effects_panel.dart`). Ficam em `efeitos/`, fora do instalador, e o app baixa o pacote (4,7 MB) uma vez, na primeira vez que a pessoa abre os efeitos (`effect_pack.dart`). Origem e licença de cada um em `efeitos/CREDITOS.md`; todos são CC0.
 - O som é somado num arquivo só, usado na prévia e no vídeo pronto (`sound_mix.dart`). Cada pedaço vira um vídeo com o número exato de quadros, e depois eles são emendados (`studio_render.dart`).
 - Importação de vídeo e cópia para armazenamento privado.
@@ -72,18 +71,9 @@ Os instaladores publicados são assinados sempre com a mesma chave, que fica só
 
 O plugin Whisper exige Android API 24 ou superior. `tool/preparar_android.py` configura esse mínimo após gerar o projeto Android.
 
-## Voz que narra
+## Página de versões “vozes”
 
-`tool/voz/monta.sh` monta os pacotes: `motor-<processador>.gz` (ONNX Runtime e a ponte `voz.c` com o eSpeak NG) e `voz-<nome>.gz`. O app confere tamanho e impressão digital de cada um antes de abrir, e o workflow `Vozes` monta, confere e publica na página de versões `vozes` o que ainda não estiver lá, antes de a atualização sair. O nome de cada pacote leva a impressão digital dele: nada publicado é trocado, e quem tem um app antigo continua achando a sua voz. Não apague essa página.
-
-Para pôr uma voz nova do Piper: uma linha em `tool/voz/vozes.json` e outra em `lib/narrator/voice_catalog.dart`, com o que o workflow mostrar. Só o código muda, então ela chega pela atualização pequena.
-
-De quem é cada peça:
-
-- eSpeak NG e os dados dele: GPL-3.0. Por isso o código deste app precisa continuar aberto.
-- ONNX Runtime: MIT.
-- Voz Faber, do Piper: gravações CC0, a partir de um modelo treinado com o Hi-Fi TTS, da NVIDIA (CC BY 4.0).
-- Lista de acentos, feita com o wordfreq: CC BY-SA 4.0.
+A versão 0.17.0 tinha uma voz que lia textos, baixada dessa página. Ela saiu do app na 0.17.1, que apaga do celular o que tinha sido baixado (`old_voice.dart`). A página continua no ar para quem ainda não atualizou. O código está no histórico, no commit `b23ea1f`.
 
 ## Testes automatizados
 
