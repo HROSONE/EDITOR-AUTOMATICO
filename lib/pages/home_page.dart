@@ -175,9 +175,10 @@ class _EditorHomePageState extends State<EditorHomePage> {
         return;
       }
       if (choice == _AudioChoice.write) {
-        final written = await writeNarration(context);
+        final written = await writeNarration(context, tools: _tools);
         if (written == null) return;
-        final project = await _keepAudio(File(written.path), written.name, 'wav');
+        final ext = written.name.toLowerCase().endsWith('.m4a') ? 'm4a' : 'wav';
+        final project = await _keepAudio(File(written.path), written.name, ext);
         if (mounted) await _open(project);
         return;
       }
@@ -203,6 +204,22 @@ class _EditorHomePageState extends State<EditorHomePage> {
       if (mounted) await _open(project);
     } on Object catch (error) {
       if (mounted) setState(() => _error = 'Não foi possível importar o áudio: $error');
+    } finally {
+      if (mounted) setState(() => _busy = _Busy.none);
+    }
+  }
+
+  Future<void> _openNarration() async {
+    if (_busy != _Busy.none) return;
+    final written = await writeNarration(context, tools: _tools);
+    if (written == null || !mounted) return;
+    setState(() { _busy = _Busy.audio; _error = null; });
+    try {
+      final ext = written.name.toLowerCase().endsWith('.m4a') ? 'm4a' : 'wav';
+      final project = await _keepAudio(File(written.path), written.name, ext);
+      if (mounted) await _open(project);
+    } on Object catch (error) {
+      if (mounted) setState(() => _error = 'Não foi possível importar a narração: $error');
     } finally {
       if (mounted) setState(() => _busy = _Busy.none);
     }
@@ -333,6 +350,36 @@ class _EditorHomePageState extends State<EditorHomePage> {
             busy: _busy == _Busy.audio, onTap: _busy == _Busy.none ? _createAudio : null)),
         ]),
         const SizedBox(height: 12),
+        Material(
+          color: Palette.surface,
+          borderRadius: BorderRadius.circular(14),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: _busy == _Busy.none ? _openNarration : null,
+            child: const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              child: Row(children: [
+                CircleAvatar(
+                  radius: 20,
+                  backgroundColor: Palette.voiceDark,
+                  child: Icon(Icons.face_retouching_natural, color: Palette.voice, size: 22),
+                ),
+                SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Narração', style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700, color: Palette.paper)),
+                      Text('Gemini (online) e 4 vozes offline PT-BR', style: TextStyle(fontSize: 12.5, color: Palette.muted)),
+                    ],
+                  ),
+                ),
+                Icon(Icons.chevron_right, size: 20, color: Palette.muted),
+              ]),
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
         Material(color: Palette.surface, borderRadius: BorderRadius.circular(14), clipBehavior: Clip.antiAlias,
           child: InkWell(onTap: () => showShareApp(context), child: const Padding(padding: EdgeInsets.symmetric(horizontal: 16, vertical: 13),
             child: Row(children: [

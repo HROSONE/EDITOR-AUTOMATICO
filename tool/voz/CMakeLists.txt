@@ -1,0 +1,20 @@
+# Monta a libvoz.so: a ponte (voz.c) com o eSpeak NG dentro.
+#   cmake -B pasta -S tool/voz -DESPEAK=<fonte do espeak-ng> -DORT_INCLUDE=<cabeçalhos do ONNX Runtime>
+cmake_minimum_required(VERSION 3.16)
+project(voz C CXX)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+set(CMAKE_C_VISIBILITY_PRESET hidden)
+set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+set(BUILD_SHARED_LIBS OFF)
+foreach(sem USE_ASYNC USE_MBROLA USE_LIBSONIC USE_LIBPCAUDIO USE_KLATT USE_SPEECHPLAYER COMPILE_INTONATIONS ENABLE_TESTS)
+  set(${sem} OFF CACHE BOOL "" FORCE)
+endforeach()
+add_compile_definitions(N_PATH_HOME=4096 _FILE_OFFSET_BITS=64)
+# Sem isto o eSpeak NG baixaria o sonic, que não é usado aqui.
+set(SONIC_LIB nada CACHE STRING "" FORCE)
+set(SONIC_INC nada CACHE STRING "" FORCE)
+add_subdirectory(${ESPEAK} espeak EXCLUDE_FROM_ALL)
+add_library(voz SHARED voz.c)
+target_include_directories(voz PRIVATE ${ORT_INCLUDE})
+target_link_libraries(voz PRIVATE espeak-ng)
+target_link_options(voz PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL -Wl,-z,max-page-size=16384)

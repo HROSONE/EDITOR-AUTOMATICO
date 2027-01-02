@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:editor_automatico/narrator/voice_catalog.dart';
 import 'package:editor_automatico/pages/voice_page.dart';
 import 'package:editor_automatico/services/gemini.dart';
 import 'package:editor_automatico/services/gemini_tts.dart';
@@ -22,7 +23,6 @@ class _FakeGemini extends Gemini {
     lastText = text;
     lastVoice = voice;
     lastStyle = style;
-    // WAV mínimo válido (44 bytes + 4 bytes de silêncio).
     final header = ByteData(48);
     header.setUint8(0, 0x52);
     header.setUint8(1, 0x49);
@@ -123,11 +123,12 @@ void main() {
     await tester.tap(find.widgetWithText(ChoiceChip, 'Animado'));
     await tester.pump();
 
-    // Rola o ListView até o botão aparecer (antes disso ele não está montado).
-    final generateIcon = find.byIcon(Icons.auto_awesome);
-    await tester.scrollUntilVisible(generateIcon, 200, scrollable: find.byType(Scrollable).first);
+    // Rola o ListView até o botão aparecer.
+    final generateButton = find.text('Gerar narração');
+    await tester.scrollUntilVisible(generateButton, 200, scrollable: find.byType(Scrollable).first);
+    await tester.ensureVisible(generateButton);
     await tester.pumpAndSettle();
-    await tester.tap(generateIcon);
+    await tester.tap(generateButton);
     await tester.pump();
     for (var i = 0; i < 40; i++) {
       if (find.text('Narração pronta (Kore)').evaluate().isNotEmpty) break;
@@ -150,5 +151,24 @@ void main() {
     expect(result, isNotNull);
     expect(result!.name, 'Narracao - Kore.wav');
     expect(File(result!.path).existsSync(), isTrue);
+  });
+
+  testWidgets('seção Offline (Vozes) mostra as 4 vozes PT-BR sem precisar de chave Gemini', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      theme: Palette.theme,
+      home: const VoicePage(hasKeyOverride: false),
+    ));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Offline (Vozes)'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Configure sua chave grátis do Gemini'), findsNothing);
+    expect(find.text('Voz offline (${narratorVoices.length} em português)'), findsOneWidget);
+    for (final voice in narratorVoices) {
+      expect(find.byKey(Key('voz-${voice.id}')), findsOneWidget);
+    }
+    expect(find.text('Tom'), findsOneWidget);
+    expect(find.text('Jeito de falar'), findsOneWidget);
   });
 }

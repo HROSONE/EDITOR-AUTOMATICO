@@ -1,1 +1,1 @@
-Novo gerador de narração de roteiro grátis com 30 vozes de estúdio do Gemini (e biblioteca extra em português), filtro por categoria, busca por nome e escolha de estilo de fala (Natural, Animado, Calmo, Sério, Suspense, Sussurro, Épico ou tom personalizado).
+Novo botão Narração com ícone de Avatar na tela inicial, dividido em duas seções: Gemini (Online, com 30+ vozes e estilos) e Offline (motor leve do app com 4 vozes em português: Faber, Cadu, Jeff e Edresson, baixadas só quando você quiser).

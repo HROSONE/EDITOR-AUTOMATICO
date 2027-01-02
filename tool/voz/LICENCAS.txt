@@ -1,0 +1,11 @@
+A voz do Editor Automático é feita com estas peças:
+
+- libvoz.so: a ponte do app (tool/voz/voz.c) com o eSpeak NG dentro. Licença GPL-3.0.
+  Código: https://github.com/HROSONE/EDITOR-AUTOMATICO (tool/voz) e
+  https://github.com/espeak-ng/espeak-ng, no commit 724808c5a83f9ef95fdd0db886ba7ba537ff224a.
+- espeak-ng-data: dados do eSpeak NG para o português, tirados do piper-tts 1.9.3. Licença GPL-3.0.
+- libonnxruntime.so: ONNX Runtime, da Microsoft. Licença MIT.
+- acentos.json: feito com as frequências do wordfreq, de Robyn Speer. Licença CC BY-SA 4.0,
+  que vale também para este arquivo: https://creativecommons.org/licenses/by-sa/4.0/
+
+Os textos completos vêm abaixo.

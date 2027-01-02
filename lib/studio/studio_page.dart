@@ -253,7 +253,7 @@ class _StudioPageState extends State<StudioPage> with TickerProviderStateMixin, 
     if (choice == _NewSound.record) return _recordVoice();
     if (choice == _NewSound.write) {
       unawaited(_c.player.pause());
-      final written = await writeNarration(context);
+      final written = await writeNarration(context, tools: _c.files.tools);
       if (written == null || !mounted) return;
       await _tell(_c.addSound(written, voice: true));
       return;
