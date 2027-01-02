@@ -10,6 +10,7 @@ import 'package:video_player/video_player.dart';
 
 import '../services/device_bridge.dart';
 import '../services/edit_timeline.dart';
+import '../services/gallery.dart';
 import '../services/narration_service.dart';
 import '../services/retakes.dart';
 import '../services/speech_engine.dart';
@@ -39,6 +40,7 @@ class _NarrationPageState extends State<NarrationPage> {
   final _service = NarrationService();
   Narration? _narration;
   VideoPlayerController? _player;
+  int _playerToken = 0;
   TranscriptionModel _model = TranscriptionModel.grande;
   CutPace _pace = CutPace.normal;
   TranscriptStyle _transcriptStyle = TranscriptStyle.frase;
@@ -148,19 +150,26 @@ class _NarrationPageState extends State<NarrationPage> {
   Future<void> _loadPlayer() async {
     final path = _narration?.finishedPath;
     if (path == null) return;
+    final token = ++_playerToken;
     final previous = _player;
     _player = null;
     await previous?.dispose();
+    if (token != _playerToken || !mounted) return;
     final controller = VideoPlayerController.file(File(path));
     try {
       await controller.initialize();
     } on Object catch (error) {
       // Sem esperar: se o player nem chegou a ser criado, isto não termina.
       unawaited(controller.dispose());
-      if (mounted) setState(() => _error = 'O áudio está pronto, mas não consegui tocar aqui: $error');
+      if (token == _playerToken && mounted) {
+        setState(() => _error = 'O áudio está pronto, mas não consegui tocar aqui: $error');
+      }
       return;
     }
-    if (!mounted) return controller.dispose();
+    if (token != _playerToken || !mounted) {
+      unawaited(controller.dispose());
+      return;
+    }
     setState(() => _player = controller);
   }
 
@@ -175,9 +184,19 @@ class _NarrationPageState extends State<NarrationPage> {
 
   Future<void> _saveToPhone() async {
     final file = File(_narration!.finishedPath!);
+    final fileName = file.uri.pathSegments.last;
+    try {
+      final saved = await const PhoneGallery().saveAudio(file, name: fileName, mimeType: 'audio/mp4');
+      if (saved != null) {
+        if (mounted) _say('Narração salva em ${saved.place} (${saved.name}).');
+        return;
+      }
+    } on Object {
+      // Tenta o seletor de arquivos como alternativa.
+    }
     try {
       final saved = await FilePicker.platform.saveFile(
-        fileName: file.uri.pathSegments.last, type: FileType.audio, bytes: await file.readAsBytes());
+        fileName: fileName, type: FileType.audio, bytes: await file.readAsBytes());
       if (saved != null && mounted) _say('Narração salva.');
     } on Object {
       if (mounted) _say('Não consegui salvar por aqui. Use Compartilhar.');

@@ -19,6 +19,14 @@ void main() {
     expect(videoFileName('   ...///   '), 'video.mp4');
   });
 
+  test('o nome do áudio exportado preserva extensão suportada e limpa caracteres inseguros', () {
+    expect(safeAudioFileName('Narração #1!.M4A'), 'Narração 1.m4a');
+    expect(safeAudioFileName('Locução/final.wav'), 'Locuçãofinal.wav');
+    expect(safeAudioFileName('Trilha.mp3'), 'Trilha.mp3');
+    expect(safeAudioFileName('estranho.ogg'), 'estranho.m4a');
+    expect(safeAudioFileName('   !!!.wav'), 'narracao.wav');
+  });
+
   test('salva o vídeo na pasta do aparelho sem sobrescrever o anterior', () async {
     final folder = Directory.systemTemp.createTempSync('galeria');
     addTearDown(() => folder.deleteSync(recursive: true));

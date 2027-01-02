@@ -137,8 +137,8 @@ class PhoneGallery {
         files.staticMethodId('copy', '(Ljava/io/InputStream;Ljava/io/OutputStream;)J')
           .call(files, jlong.type, [input, output]);
       } finally {
-        inputs.instanceMethodId('close', '()V').call(input, jvoid.type, const []);
-        JClass.forName('java/io/OutputStream').instanceMethodId('close', '()V').call(output, jvoid.type, const []);
+        _closeQuietly(inputs, input);
+        _closeQuietly(JClass.forName('java/io/OutputStream'), output);
       }
 
       final ready = valuesClass.constructorId('()V').call<JObject>(valuesClass, const []);
@@ -159,7 +159,104 @@ class PhoneGallery {
     }
   }
 
-  static void _scanFile(String path) {
+  /// Salva um áudio (ex.: narração cortada) direto em Music/Editor Automático ou Downloads
+  /// sem precisar carregar o arquivo inteiro na memória.
+  Future<SavedVideo?> saveAudio(File source, {required String name, String mimeType = 'audio/mp4'}) async {
+    final fileName = safeAudioFileName(name);
+    if (Platform.isAndroid) {
+      try {
+        if (_sdkInt() >= 29) {
+          return await Isolate.run(() => _saveAudioMediaStore(source.path, fileName, mimeType));
+        }
+      } on Object {
+        // Tenta copiar direto para a pasta pública logo abaixo.
+      }
+    }
+    for (final folder in Platform.isAndroid
+        ? const ['/storage/emulated/0/Music/Editor Automático', '/storage/emulated/0/Download']
+        : const <String>[]) {
+      try {
+        await Directory(folder).create(recursive: true);
+        final target = await _freeFile(folder, fileName);
+        await source.copy(target.path);
+        final savedName = target.uri.pathSegments.last;
+        if (Platform.isAndroid) _scanFile(target.path, mimeType: mimeType);
+        final place = folder.endsWith('Download') ? 'Downloads' : 'Music/Editor Automático';
+        return (place: place, name: savedName);
+      } on Object {
+        // Tenta a próxima pasta.
+      }
+    }
+    return null;
+  }
+
+  static SavedVideo _saveAudioMediaStore(String sourcePath, String fileName, String mimeType) {
+    const audioFolder = 'Music/Editor Automático';
+    final contexts = JClass.forName('android/content/Context');
+    final resolver = contexts.instanceMethodId('getContentResolver', '()Landroid/content/ContentResolver;')
+      .call(androidApplicationContext, JObject.type, const []);
+    final resolvers = JClass.forName('android/content/ContentResolver');
+
+    final valuesClass = JClass.forName('android/content/ContentValues');
+    final putString = valuesClass.instanceMethodId('put', '(Ljava/lang/String;Ljava/lang/String;)V');
+    final putInt = valuesClass.instanceMethodId('put', '(Ljava/lang/String;Ljava/lang/Integer;)V');
+
+    final values = valuesClass.constructorId('()V').call<JObject>(valuesClass, const []);
+    putString.call(values, jvoid.type, ['_display_name'.toJString(), fileName.toJString()]);
+    putString.call(values, jvoid.type, ['mime_type'.toJString(), mimeType.toJString()]);
+    putString.call(values, jvoid.type, ['relative_path'.toJString(), audioFolder.toJString()]);
+    putInt.call(values, jvoid.type, ['is_pending'.toJString(), JInteger(1)]);
+
+    final audioMedia = JClass.forName(r'android/provider/MediaStore$Audio$Media');
+    final collection = audioMedia.staticFieldId('EXTERNAL_CONTENT_URI', 'Landroid/net/Uri;')
+      .get(audioMedia, JObject.type);
+
+    final uri = resolvers.instanceMethodId('insert', '(Landroid/net/Uri;Landroid/content/ContentValues;)Landroid/net/Uri;')
+      .callNullable(resolver, JObject.type, [collection, values]);
+    if (uri == null) throw const FileSystemException('MediaStore recusou o áudio.');
+
+    try {
+      final output = resolvers.instanceMethodId('openOutputStream', '(Landroid/net/Uri;)Ljava/io/OutputStream;')
+        .callNullable(resolver, JObject.type, [uri]);
+      if (output == null) throw const FileSystemException('Não consegui abrir o destino do áudio.');
+      final inputs = JClass.forName('java/io/FileInputStream');
+      final input = inputs.constructorId('(Ljava/lang/String;)V').call<JObject>(inputs, [sourcePath.toJString()]);
+      try {
+        final files = JClass.forName('android/os/FileUtils');
+        files.staticMethodId('copy', '(Ljava/io/InputStream;Ljava/io/OutputStream;)J')
+          .call(files, jlong.type, [input, output]);
+      } finally {
+        _closeQuietly(inputs, input);
+        _closeQuietly(JClass.forName('java/io/OutputStream'), output);
+      }
+
+      final ready = valuesClass.constructorId('()V').call<JObject>(valuesClass, const []);
+      putInt.call(ready, jvoid.type, ['is_pending'.toJString(), JInteger(0)]);
+      resolvers.instanceMethodId('update', '(Landroid/net/Uri;Landroid/content/ContentValues;Ljava/lang/String;[Ljava/lang/String;)I')
+        .call(resolver, jint.type, [uri, ready, null, null]);
+
+      final actualName = _displayName(resolvers, resolver, uri) ?? fileName;
+      return (place: audioFolder, name: actualName);
+    } on Object {
+      try {
+        resolvers.instanceMethodId('delete', '(Landroid/net/Uri;Ljava/lang/String;[Ljava/lang/String;)I')
+          .call(resolver, jint.type, [uri, null, null]);
+      } on Object {
+        // Já removido ou indisponível.
+      }
+      rethrow;
+    }
+  }
+
+  static void _closeQuietly(JClass type, JObject stream) {
+    try {
+      type.instanceMethodId('close', '()V').call(stream, jvoid.type, const []);
+    } on Object {
+      // Melhor esforço ao fechar fluxos JNI.
+    }
+  }
+
+  static void _scanFile(String path, {String mimeType = 'video/mp4'}) {
     try {
       final scanner = JClass.forName('android/media/MediaScannerConnection');
       scanner.staticMethodId(
@@ -168,7 +265,7 @@ class PhoneGallery {
       ).call(scanner, jvoid.type, [
         androidApplicationContext,
         JArray.of(JString.type, [path.toJString()]),
-        JArray.of(JString.type, ['video/mp4'.toJString()]),
+        JArray.of(JString.type, [mimeType.toJString()]),
         null,
       ]);
     } on Object {
@@ -392,8 +489,8 @@ class PhoneGallery {
       files.staticMethodId('copy', '(Ljava/io/InputStream;Ljava/io/OutputStream;)J')
         .call(files, jlong.type, [input, output]);
     } finally {
-      outputs.instanceMethodId('close', '()V').call(output, jvoid.type, const []);
-      JClass.forName('java/io/InputStream').instanceMethodId('close', '()V').call(input, jvoid.type, const []);
+      _closeQuietly(outputs, output);
+      _closeQuietly(JClass.forName('java/io/InputStream'), input);
     }
     return (path: path, name: name);
   }
@@ -443,4 +540,19 @@ String videoFileName(String title) {
   if (clean.isEmpty) clean = 'video';
   if (clean.length > 80) clean = clean.substring(0, 80).trim();
   return '$clean.mp4';
+}
+
+/// Nome seguro de arquivo de áudio preservando a extensão (.m4a ou .wav).
+String safeAudioFileName(String title) {
+  final dot = title.lastIndexOf('.');
+  final rawExt = dot > 0 ? title.substring(dot + 1).toLowerCase() : 'm4a';
+  final ext = rawExt == 'wav' || rawExt == 'mp3' || rawExt == 'm4a' ? rawExt : 'm4a';
+  final rawBase = dot > 0 ? title.substring(0, dot) : title;
+  var clean = rawBase
+      .replaceAll(RegExp(r'[^\p{L}\p{N} _-]', unicode: true), '')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  if (clean.isEmpty) clean = 'narracao';
+  if (clean.length > 80) clean = clean.substring(0, 80).trim();
+  return '$clean.$ext';
 }

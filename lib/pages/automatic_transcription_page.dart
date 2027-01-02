@@ -410,20 +410,29 @@ class _AutomaticTranscriptionPageState extends State<AutomaticTranscriptionPage>
   Future<void> _shareMp4() async {
     final file = _renderedMp4;
     if (file == null || !await file.exists()) return;
-    await Share.shareXFiles([XFile(file.path, mimeType: 'video/mp4')],
-      text: 'Vídeo editado: ${widget.title}');
+    await _previewController?.pause();
+    try {
+      await Share.shareXFiles([XFile(file.path, mimeType: 'video/mp4')],
+        text: 'Vídeo editado: ${widget.title}');
+    } on Object catch (error) {
+      if (mounted) setState(() => _error = 'Não consegui compartilhar o vídeo: $error');
+    }
   }
 
   Future<void> _shareSrt() async {
     final timeline = _result?.timeline;
     if (timeline == null) return;
-    final retimed = SrtCodec.write(timeline.retimeCues(_cues));
-    final dir = await getApplicationDocumentsDirectory();
-    final safeName = widget.title.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
-    final file = File('${dir.path}/${safeName}_automatico.srt');
-    await file.writeAsString(retimed, flush: true);
-    await Share.shareXFiles([XFile(file.path, mimeType: 'application/x-subrip')],
-      text: 'Legendas sincronizadas: ${widget.title}');
+    try {
+      final retimed = SrtCodec.write(timeline.retimeCues(_cues));
+      final dir = await getTemporaryDirectory();
+      final safeName = widget.title.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+      final file = File('${dir.path}/${safeName}_automatico.srt');
+      await file.writeAsString(retimed, flush: true);
+      await Share.shareXFiles([XFile(file.path, mimeType: 'application/x-subrip')],
+        text: 'Legendas sincronizadas: ${widget.title}');
+    } on Object catch (error) {
+      if (mounted) setState(() => _error = 'Não consegui compartilhar as legendas: $error');
+    }
   }
 
   @override

@@ -70,7 +70,11 @@ class GeminiEyes implements StudioEyes {
         ),
         schema: soundDirectionSchema,
       );
-      return plannedSoundsFromAi(answers, project.duration);
+      return plannedSoundsFromAi(
+        answers,
+        project.duration,
+        windows: Gemini.videoWindows(project.duration),
+      );
     } finally {
       gemini.close();
       _gemini = null;

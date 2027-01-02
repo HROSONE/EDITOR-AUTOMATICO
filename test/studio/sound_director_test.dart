@@ -118,4 +118,69 @@ void main() {
     expect(sounds[2].volume, 0.08);
     expect(() => plannedSoundsFromAi(['texto-invalido'], const Duration(seconds: 5)), throwsA(isA<GeminiProblem>()));
   });
+
+  test('soma deslocamento da janela quando tempos vêm relativos e preserva tempos absolutos', () {
+    final windows = [
+      (from: Duration.zero, to: const Duration(seconds: 150)),
+      (from: const Duration(seconds: 150), to: const Duration(seconds: 240)),
+    ];
+
+    final relative = plannedSoundsFromAi([
+      {
+        'efeitos': [
+          {'id': 'divertido-pop', 'inicio_s': 10.0, 'volume': 0.5, 'alinhar_pico': false},
+        ],
+      },
+      {
+        'efeitos': [
+          {'id': 'soco-seco', 'inicio_s': 5.0, 'volume': 0.6, 'alinhar_pico': false},
+          {'id': 'objetos-moeda', 'inicio_s': 20.0, 'volume': 0.4, 'alinhar_pico': false},
+        ],
+      },
+    ], const Duration(seconds: 240), windows: windows);
+
+    expect(relative.map((s) => (s.effect.id, s.start)), [
+      ('divertido-pop', const Duration(seconds: 10)),
+      ('soco-seco', const Duration(seconds: 155)),
+      ('objetos-moeda', const Duration(seconds: 170)),
+    ]);
+
+    final absolute = plannedSoundsFromAi([
+      {
+        'efeitos': [
+          {'id': 'divertido-pop', 'inicio_s': 10.0, 'volume': 0.5, 'alinhar_pico': false},
+        ],
+      },
+      {
+        'efeitos': [
+          {'id': 'soco-seco', 'inicio_s': 155.0, 'volume': 0.6, 'alinhar_pico': false},
+        ],
+      },
+    ], const Duration(seconds: 240), windows: windows);
+
+    expect(absolute.map((s) => (s.effect.id, s.start)), [
+      ('divertido-pop', const Duration(seconds: 10)),
+      ('soco-seco', const Duration(seconds: 155)),
+    ]);
+  });
+
+  test('equilibra headroom usando o pico real quando efeito longo foi encurtado', () {
+    // Escolhe um efeito longo com pico após os primeiros 500ms.
+    final longEffect = soundEffects.firstWhere(
+      (e) => e.milliseconds >= 2000 && e.milliseconds * peakFractionOf(e.wave) > 600,
+    );
+    final sounds = plannedSoundsFromAi([
+      {
+        'efeitos': [
+          {'id': longEffect.id, 'inicio_s': 1.0, 'duracao_s': 0.5, 'volume': 1.0, 'alinhar_pico': false},
+          {'id': 'soco-forte', 'inicio_s': 1.4, 'volume': 1.0, 'alinhar_pico': false},
+        ],
+      },
+    ], const Duration(seconds: 5));
+
+    final trimmed = sounds.singleWhere((s) => s.effect.id == longEffect.id);
+    // Sem o clamp no pico local, peakAt ficaria depois de 1.5s e não enxergaria o soco em 1.4s.
+    expect(trimmed.length, ms(500));
+    expect(trimmed.volume, lessThan(1.0));
+  });
 }

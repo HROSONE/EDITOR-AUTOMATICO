@@ -156,7 +156,7 @@ class _EditorHomePageState extends State<EditorHomePage> {
           onTap: () => Navigator.pop(context, _AudioChoice.record)),
         ListTile(leading: const Icon(Icons.record_voice_over_outlined, color: Palette.blue, size: 30),
           title: const Text('Escrever e o app fala'),
-          subtitle: const Text('Gera uma narração a partir do roteiro com 30+ vozes do Gemini.'),
+          subtitle: const Text('Gera narração do roteiro: 30+ vozes Gemini ou 4 offline.'),
           onTap: () => Navigator.pop(context, _AudioChoice.write)),
         ListTile(leading: const Icon(Icons.graphic_eq, color: Palette.voice, size: 30), title: const Text('Escolher um áudio'),
           subtitle: const Text('Uma gravação que já está no celular.'),
@@ -179,6 +179,7 @@ class _EditorHomePageState extends State<EditorHomePage> {
         if (written == null) return;
         final ext = written.name.toLowerCase().endsWith('.m4a') ? 'm4a' : 'wav';
         final project = await _keepAudio(File(written.path), written.name, ext);
+        await _discardTempNarration(written.path);
         if (mounted) await _open(project);
         return;
       }
@@ -217,11 +218,22 @@ class _EditorHomePageState extends State<EditorHomePage> {
     try {
       final ext = written.name.toLowerCase().endsWith('.m4a') ? 'm4a' : 'wav';
       final project = await _keepAudio(File(written.path), written.name, ext);
+      await _discardTempNarration(written.path);
       if (mounted) await _open(project);
     } on Object catch (error) {
       if (mounted) setState(() => _error = 'Não foi possível importar a narração: $error');
     } finally {
       if (mounted) setState(() => _busy = _Busy.none);
+    }
+  }
+
+  Future<void> _discardTempNarration(String path) async {
+    if (!path.contains('/narracoes/')) return;
+    try {
+      final file = File(path);
+      if (await file.exists()) await file.delete();
+    } on Object {
+      // Melhor esforço: o áudio já está copiado nos projetos.
     }
   }
 

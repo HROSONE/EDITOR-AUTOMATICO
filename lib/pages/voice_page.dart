@@ -109,33 +109,65 @@ class _VoicePageState extends State<VoicePage> {
   String? _status;
   String? _error;
   Gemini? _activeGemini;
+  Timer? _saveTimer;
+  int _lastScriptLen = 0;
 
   File? _generated;
   String? _generatedVoiceName;
   String? _generatedExt;
+  bool _returningFile = false;
   VideoPlayerController? _player;
-  bool _playing = false;
-  Duration _position = Duration.zero;
-  Duration _duration = Duration.zero;
+  final _playerState = ValueNotifier<({bool playing, Duration position, Duration duration})>(
+    (playing: false, position: Duration.zero, duration: Duration.zero),
+  );
 
   @override
   void initState() {
     super.initState();
-    _script.addListener(() => setState(() {}));
+    _script.addListener(_onScriptChanged);
     _shelf.addListener(_onShelfChanged);
     unawaited(_load());
   }
 
+  void _onScriptChanged() {
+    if (!mounted) return;
+    final len = _script.text.trim().length;
+    if (len != _lastScriptLen) {
+      _lastScriptLen = len;
+      setState(() {});
+    }
+    if (!_loading) {
+      _saveTimer?.cancel();
+      _saveTimer = Timer(const Duration(milliseconds: 500), () => unawaited(_savePrefs()));
+    }
+  }
+
   @override
   void dispose() {
+    _saveTimer?.cancel();
+    if (!_loading) unawaited(_savePrefs());
+    _script.removeListener(_onScriptChanged);
     _shelf.removeListener(_onShelfChanged);
     if (widget.shelf == null) _shelf.dispose();
     _activeGemini?.close();
     if (widget.narrator == null) unawaited(_narrator.close());
-    _disposePlayer();
+    final unused = _returningFile ? null : _generated;
+    if (unused != null) unawaited(_deleteTempFile(unused));
+    unawaited(_disposePlayer());
+    _playerState.dispose();
     _script.dispose();
     _customStyle.dispose();
     super.dispose();
+  }
+
+  Future<void> _deleteTempFile(File file) async {
+    try {
+      if (file.path.contains('/narracoes/') && await file.exists()) {
+        await file.delete();
+      }
+    } on Object {
+      // Melhor esforço na limpeza do cache.
+    }
   }
 
   void _onShelfChanged() {
@@ -173,6 +205,7 @@ class _VoicePageState extends State<VoicePage> {
     if (!mounted) return;
     _script.text = savedScript;
     _customStyle.text = savedCustomStyle;
+    _lastScriptLen = savedScript.trim().length;
     setState(() {
       if (widget.initialEngine == NarrationEngine.gemini && savedEngine == 'offline') {
         _engine = NarrationEngine.offline;
@@ -214,8 +247,10 @@ class _VoicePageState extends State<VoicePage> {
     return _geminiStyle.instruction;
   }
 
-  Future<void> _loadMoreVoices() async {
-    if (_loadingMoreVoices || !_hasKey) return;
+  Future<({bool ok, String? message, List<TtsVoice> voices})> _loadMoreVoices() async {
+    if (_loadingMoreVoices || !_hasKey) {
+      return (ok: false, message: null, voices: _geminiVoices);
+    }
     setState(() {
       _loadingMoreVoices = true;
       _libraryMessage = null;
@@ -223,20 +258,25 @@ class _VoicePageState extends State<VoicePage> {
     final gemini = _createGemini();
     try {
       final extra = await gemini.listVoices(languageCode: 'pt-BR');
-      if (!mounted) return;
+      if (!mounted) return (ok: false, message: null, voices: _geminiVoices);
       final existing = {for (final voice in _geminiVoices) voice.id};
       final added = [for (final voice in extra) if (existing.add(voice.id)) voice];
+      final msg = added.isEmpty
+          ? 'Nenhuma voz extra encontrada para pt-BR nesta chave agora.'
+          : '${added.length} voz(es) extra adicionada(s) da biblioteca Gemini.';
       setState(() {
         _geminiVoices = [..._geminiVoices, ...added];
         _loadedLibrary = true;
-        _libraryMessage = added.isEmpty
-            ? 'Nenhuma voz extra encontrada para pt-BR nesta chave agora.'
-            : '${added.length} voz(es) extra adicionada(s) da biblioteca Gemini.';
+        _libraryMessage = msg;
       });
+      return (ok: true, message: msg, voices: _geminiVoices);
     } on GeminiProblem catch (problem) {
       if (mounted) setState(() => _libraryMessage = problem.message);
+      return (ok: false, message: problem.message, voices: _geminiVoices);
     } on Object {
-      if (mounted) setState(() => _libraryMessage = 'Não consegui carregar a biblioteca de vozes agora.');
+      const msg = 'Não consegui carregar a biblioteca de vozes agora.';
+      if (mounted) setState(() => _libraryMessage = msg);
+      return (ok: false, message: msg, voices: _geminiVoices);
     } finally {
       gemini.close();
       if (mounted) setState(() => _loadingMoreVoices = false);
@@ -254,10 +294,8 @@ class _VoicePageState extends State<VoicePage> {
         selected: _geminiVoice,
         canLoadMore: _hasKey && !_loadedLibrary,
         loadingMore: _loadingMoreVoices,
-        onLoadMore: () async {
-          await _loadMoreVoices();
-          return _geminiVoices;
-        },
+        initialMessage: _libraryMessage,
+        onLoadMore: _loadMoreVoices,
       ),
     );
     if (chosen == null || !mounted) return;
@@ -287,6 +325,9 @@ class _VoicePageState extends State<VoicePage> {
     unawaited(_savePrefs());
     await _disposePlayer();
 
+    final previous = _generated;
+    if (previous != null) unawaited(_deleteTempFile(previous));
+
     final chunks = splitScriptForTts(text);
     final style = _effectiveStyle();
     final voice = _geminiVoice;
@@ -299,6 +340,7 @@ class _VoicePageState extends State<VoicePage> {
       _generated = null;
       _status = chunks.length > 1 ? 'Gerando parte 1 de ${chunks.length}…' : 'Gerando narração com ${voice.name}…';
     });
+    unawaited(DeviceBridge.keepScreenOn(true));
 
     try {
       final parts = <Uint8List>[];
@@ -318,7 +360,10 @@ class _VoicePageState extends State<VoicePage> {
       final file = File('${folder.path}/narracao_${DateTime.now().microsecondsSinceEpoch}.wav');
       await file.writeAsBytes(wav, flush: true);
 
-      if (!mounted || _activeGemini != gemini) return;
+      if (!mounted || _activeGemini != gemini) {
+        unawaited(_deleteTempFile(file));
+        return;
+      }
       setState(() {
         _generated = file;
         _generatedVoiceName = voice.name;
@@ -336,6 +381,7 @@ class _VoicePageState extends State<VoicePage> {
       }
     } finally {
       gemini.close();
+      unawaited(DeviceBridge.keepScreenOn(false));
       if (_activeGemini == gemini) _activeGemini = null;
       if (mounted) setState(() => _generating = false);
     }
@@ -347,9 +393,15 @@ class _VoicePageState extends State<VoicePage> {
       setState(() => _error = 'Escreva o roteiro antes de gerar a narração.');
       return;
     }
+    if (_shelf.engine == null) {
+      setState(() => _error = 'As vozes offline ainda não funcionam neste tipo de celular.');
+      return;
+    }
     FocusScope.of(context).unfocus();
     unawaited(_savePrefs());
     await _disposePlayer();
+    final previous = _generated;
+    if (previous != null) unawaited(_deleteTempFile(previous));
 
     final voice = _offlineVoice;
     setState(() {
@@ -382,7 +434,10 @@ class _VoicePageState extends State<VoicePage> {
           if (mounted) setState(() => _offlineStep = (done, count));
         },
       );
-      if (!mounted || made == null) return;
+      if (!mounted || made == null) {
+        if (made != null) unawaited(_deleteTempFile(made));
+        return;
+      }
       setState(() {
         _generated = made;
         _generatedVoiceName = voice.name;
@@ -421,20 +476,20 @@ class _VoicePageState extends State<VoicePage> {
         return;
       }
       player.addListener(() {
-        if (!mounted) return;
+        if (!mounted || _player != player) return;
         final value = player.value;
-        setState(() {
-          _playing = value.isPlaying;
-          _position = value.position;
-          _duration = value.duration;
-        });
+        _playerState.value = (
+          playing: value.isPlaying,
+          position: value.position,
+          duration: value.duration,
+        );
       });
-      setState(() {
-        _player = player;
-        _duration = player.value.duration;
-        _position = Duration.zero;
-        _playing = false;
-      });
+      _playerState.value = (
+        playing: false,
+        position: Duration.zero,
+        duration: player.value.duration,
+      );
+      setState(() => _player = player);
     } on Object {
       // Em alguns ambientes (ex: testes sem codec), a prévia não abre mas o arquivo continua pronto.
     }
@@ -443,9 +498,9 @@ class _VoicePageState extends State<VoicePage> {
   Future<void> _disposePlayer() async {
     final player = _player;
     _player = null;
-    _playing = false;
-    _position = Duration.zero;
-    _duration = Duration.zero;
+    if (mounted) {
+      _playerState.value = (playing: false, position: Duration.zero, duration: Duration.zero);
+    }
     await player?.dispose();
   }
 
@@ -476,6 +531,7 @@ class _VoicePageState extends State<VoicePage> {
   void _use() {
     final file = _generated;
     if (file == null) return;
+    _returningFile = true;
     final name = _generatedVoiceName ?? (_engine == NarrationEngine.offline ? _offlineVoice.name : _geminiVoice.name);
     final ext = _generatedExt ?? 'wav';
     Navigator.of(context).pop<PickedFile>((path: file.path, name: 'Narracao - $name.$ext'));
@@ -529,7 +585,7 @@ class _VoicePageState extends State<VoicePage> {
     final estimate = isOffline
         ? speechEstimate(_script.text, speechStyles[_offlineStyle]!)
         : estimateNarrationDuration(_script.text);
-    final canGenerate = chars > 0 && (isOffline || _hasKey);
+    final canGenerate = chars > 0 && (isOffline ? _shelf.engine != null : _hasKey);
 
     return Scaffold(
       appBar: AppBar(
@@ -647,9 +703,11 @@ class _VoicePageState extends State<VoicePage> {
                     ),
                     label: Text(
                       isOffline
-                          ? (_shelf.has(_offlineVoice)
-                              ? 'Fazer a voz'
-                              : 'Baixar a voz e falar (${_size(_shelf.missing(_offlineVoice))})')
+                          ? (_shelf.engine == null
+                              ? 'Voz offline indisponível neste celular'
+                              : _shelf.has(_offlineVoice)
+                                  ? 'Fazer a voz'
+                                  : 'Baixar a voz e falar (${_size(_shelf.missing(_offlineVoice))})')
                           : (_generated == null ? 'Gerar narração' : 'Gerar de novo'),
                     ),
                   ),
@@ -965,30 +1023,33 @@ class _VoicePageState extends State<VoicePage> {
           ),
           if (_player != null) ...[
             const SizedBox(height: 8),
-            Row(
-              children: [
-                IconButton.filled(
-                  onPressed: _togglePlay,
-                  icon: Icon(_playing ? Icons.pause : Icons.play_arrow),
-                  style: IconButton.styleFrom(
-                    backgroundColor: Palette.voice,
-                    foregroundColor: Palette.navy,
+            ValueListenableBuilder<({bool playing, Duration position, Duration duration})>(
+              valueListenable: _playerState,
+              builder: (context, state, _) => Row(
+                children: [
+                  IconButton.filled(
+                    onPressed: _togglePlay,
+                    icon: Icon(state.playing ? Icons.pause : Icons.play_arrow),
+                    style: IconButton.styleFrom(
+                      backgroundColor: Palette.voice,
+                      foregroundColor: Palette.navy,
+                    ),
                   ),
-                ),
-                Expanded(
-                  child: Slider(
-                    value: _duration.inMilliseconds > 0
-                        ? _position.inMilliseconds.clamp(0, _duration.inMilliseconds).toDouble()
-                        : 0,
-                    max: _duration.inMilliseconds > 0 ? _duration.inMilliseconds.toDouble() : 1,
-                    onChanged: (ms) => _player?.seekTo(Duration(milliseconds: ms.round())),
+                  Expanded(
+                    child: Slider(
+                      value: state.duration.inMilliseconds > 0
+                          ? state.position.inMilliseconds.clamp(0, state.duration.inMilliseconds).toDouble()
+                          : 0,
+                      max: state.duration.inMilliseconds > 0 ? state.duration.inMilliseconds.toDouble() : 1,
+                      onChanged: (ms) => _player?.seekTo(Duration(milliseconds: ms.round())),
+                    ),
                   ),
-                ),
-                Text(
-                  '${_formatDuration(_position)} / ${_formatDuration(_duration)}',
-                  style: const TextStyle(fontSize: 12, color: Palette.muted),
-                ),
-              ],
+                  Text(
+                    '${_formatDuration(state.position)} / ${_formatDuration(state.duration)}',
+                    style: const TextStyle(fontSize: 12, color: Palette.muted),
+                  ),
+                ],
+              ),
             ),
           ],
           const SizedBox(height: 12),
@@ -1066,6 +1127,7 @@ class _GeminiVoicePickerSheet extends StatefulWidget {
     required this.selected,
     required this.canLoadMore,
     required this.loadingMore,
+    required this.initialMessage,
     required this.onLoadMore,
   });
 
@@ -1073,7 +1135,8 @@ class _GeminiVoicePickerSheet extends StatefulWidget {
   final TtsVoice selected;
   final bool canLoadMore;
   final bool loadingMore;
-  final Future<List<TtsVoice>> Function() onLoadMore;
+  final String? initialMessage;
+  final Future<({bool ok, String? message, List<TtsVoice> voices})> Function() onLoadMore;
 
   @override
   State<_GeminiVoicePickerSheet> createState() => _GeminiVoicePickerSheetState();
@@ -1084,6 +1147,7 @@ class _GeminiVoicePickerSheetState extends State<_GeminiVoicePickerSheet> {
   late List<TtsVoice> _voices = widget.voices;
   late bool _loadingMore = widget.loadingMore;
   late bool _canLoadMore = widget.canLoadMore;
+  late String? _message = widget.initialMessage;
   String _category = 'Todas';
 
   @override
@@ -1094,13 +1158,17 @@ class _GeminiVoicePickerSheetState extends State<_GeminiVoicePickerSheet> {
 
   Future<void> _loadMore() async {
     if (_loadingMore) return;
-    setState(() => _loadingMore = true);
-    final updated = await widget.onLoadMore();
+    setState(() {
+      _loadingMore = true;
+      _message = null;
+    });
+    final result = await widget.onLoadMore();
     if (!mounted) return;
     setState(() {
-      _voices = updated;
+      _voices = result.voices;
       _loadingMore = false;
-      _canLoadMore = false;
+      _message = result.message;
+      if (result.ok) _canLoadMore = false;
     });
   }
 
@@ -1178,6 +1246,10 @@ class _GeminiVoicePickerSheetState extends State<_GeminiVoicePickerSheet> {
                           : const Icon(Icons.cloud_download_outlined),
                       label: Text(_loadingMore ? 'Carregando mais vozes…' : 'Carregar mais vozes em português'),
                     ),
+                  ],
+                  if (_message != null) ...[
+                    const SizedBox(height: 6),
+                    Text(_message!, style: const TextStyle(fontSize: 12.5, color: Palette.muted)),
                   ],
                 ],
               ),

@@ -1195,6 +1195,9 @@ class StudioController extends ChangeNotifier {
     _gone = true;
     if (job != null || search != null) {
       ears.cancel();
+      eyes.cancel();
+      stylist.cancel();
+      _seeking?.cancel();
       files.tools.cancel();
       unawaited(DeviceBridge.keepScreenOn(false));
     }

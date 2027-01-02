@@ -202,12 +202,13 @@ List<PlannedSound> plannedSoundsFromAi(
   List<Object?> responses,
   Duration projectDuration, {
   List<SoundEffect> catalog = soundEffects,
+  List<({Duration from, Duration to})>? windows,
 }) {
   if (projectDuration <= Duration.zero) return const [];
   final byId = {for (final effect in catalog) effect.id: effect};
   final raw = <PlannedSound>[];
 
-  for (final response in responses) {
+  for (final (responseIndex, response) in responses.indexed) {
     final List<Object?> items;
     if (response is Map && response['efeitos'] is List) {
       items = response['efeitos'] as List<Object?>;
@@ -219,6 +220,26 @@ List<PlannedSound> plannedSoundsFromAi(
       throw const GeminiProblem('O Gemini respondeu algo que não entendi.');
     }
 
+    // Se a API devolveu tempos relativos ao início da janela (0..duração da janela),
+    // soma o deslocamento `from` sem nunca deslocar tempos que já vieram absolutos.
+    var windowOffset = Duration.zero;
+    if (windows != null && responseIndex < windows.length) {
+      final window = windows[responseIndex];
+      final windowLength = window.to - window.from;
+      if (window.from > Duration.zero && windowLength > Duration.zero) {
+        final times = <double>[
+          for (final item in items)
+            if (item is Map && item['inicio_s'] is num && (item['inicio_s'] as num).isFinite && (item['inicio_s'] as num) >= 0)
+              (item['inicio_s'] as num).toDouble(),
+        ];
+        final maxSec = windowLength.inMilliseconds / 1000 + 2.0;
+        final fromSec = window.from.inMilliseconds / 1000;
+        if (times.isNotEmpty && times.every((t) => t <= maxSec && t < fromSec)) {
+          windowOffset = window.from;
+        }
+      }
+    }
+
     for (final item in items) {
       if (item is! Map) continue;
       final id = item['id'];
@@ -227,7 +248,7 @@ List<PlannedSound> plannedSoundsFromAi(
       final effect = byId[id.trim()];
       if (effect == null) continue;
 
-      final at = Duration(milliseconds: (startNum * 1000).round());
+      final at = windowOffset + Duration(milliseconds: (startNum * 1000).round());
       if (at > projectDuration) continue;
 
       final whole = Duration(milliseconds: effect.milliseconds);
@@ -272,7 +293,9 @@ List<PlannedSound> plannedSoundsFromAi(
   const maxStackedGain = 1.8;
   final balanced = <PlannedSound>[];
   for (final sound in deduped) {
-    final peakAt = sound.start + sound.length * peakFractionOf(sound.effect.wave);
+    final wholePeak = Duration(milliseconds: (sound.effect.milliseconds * peakFractionOf(sound.effect.wave)).round());
+    final localPeak = wholePeak < sound.length ? wholePeak : sound.length;
+    final peakAt = sound.start + localPeak;
     var stacked = 0.0;
     for (final other in deduped) {
       if (other.start <= peakAt && other.start + other.length >= peakAt) {

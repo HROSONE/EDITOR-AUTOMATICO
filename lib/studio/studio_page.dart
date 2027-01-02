@@ -720,6 +720,7 @@ class _ResultPageState extends State<_ResultPage> {
   String? _size;
   late SavedVideo? _saved = widget.saved;
   bool _saving = false;
+  bool _previewFailed = false;
 
   @override
   void initState() {
@@ -734,7 +735,8 @@ class _ResultPageState extends State<_ResultPage> {
       await _video.initialize();
       if (mounted) setState(() {});
     } on Object {
-      // Sem prévia, ainda dá para compartilhar.
+      // Sem prévia, ainda dá para salvar ou compartilhar.
+      if (mounted) setState(() => _previewFailed = true);
     }
   }
 
@@ -775,6 +777,18 @@ class _ResultPageState extends State<_ResultPage> {
       appBar: AppBar(title: const Text('Vídeo pronto')),
       body: SafeArea(child: ListView(padding: const EdgeInsets.all(18), children: [
         if (_video.value.isInitialized) VideoPreview(controller: _video)
+        else if (_previewFailed) Container(
+          height: 180,
+          alignment: Alignment.center,
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(color: Palette.surface, borderRadius: BorderRadius.circular(14)),
+          child: const Column(mainAxisSize: MainAxisSize.min, children: [
+            Icon(Icons.movie_outlined, size: 36, color: Palette.muted),
+            SizedBox(height: 10),
+            Text('Não consegui mostrar a prévia aqui, mas o vídeo está pronto.',
+              textAlign: TextAlign.center, style: TextStyle(color: Palette.muted)),
+          ]),
+        )
         else const SizedBox(height: 300, child: Center(child: CircularProgressIndicator())),
         const SizedBox(height: 8),
         Center(child: Text([widget.title, if (_size != null) _size!].join('  ·  '), style: const TextStyle(color: Palette.muted))),

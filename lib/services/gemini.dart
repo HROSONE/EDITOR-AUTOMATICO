@@ -181,7 +181,8 @@ class Gemini {
       }
       if ((status == 429 || status >= 500) && attempt < 3) {
         await Future<void>.delayed(breath * attempt);
-        if (!_closed) continue;
+        if (_closed) throw const GeminiProblem('Cancelado.');
+        continue;
       }
       if (status == 401 || status == 403 || status == 400 && text.contains('API_KEY')) {
         throw const GeminiProblem('O Gemini não aceitou a chave. Confira nos Ajustes.');

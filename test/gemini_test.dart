@@ -282,6 +282,20 @@ void main() {
     expect(events.last, 'DELETE /files/vid123');
   });
 
+  test('devolve Cancelado quando fechado durante a espera de nova tentativa', () async {
+    final slow = Gemini('chave-de-teste', address: 'http://127.0.0.1:${server.port}',
+      breath: const Duration(milliseconds: 120));
+    answer = (_, __) {
+      Future<void>.delayed(const Duration(milliseconds: 20), slow.close);
+      return (429, 'limite');
+    };
+    await expectLater(
+      slow.check(),
+      throwsA(isA<GeminiProblem>().having((p) => p.message, 'aviso', 'Cancelado.')),
+    );
+    expect(asked, hasLength(1));
+  });
+
   test('o som vira um WAV que se lê de volta', () {
     final bytes = wavBytes(Float32List.fromList([0, 1, -1, 2]));
     expect(bytes.length, 52);
