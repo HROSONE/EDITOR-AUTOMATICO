@@ -30,7 +30,9 @@ void main() {
     test('${voice.name} fala', () async {
       final root = Directory('$to/aberto')..createSync(recursive: true);
       final engine = '${root.path}/motor', at = '${root.path}/${voice.id}';
-      await openVoicePack('$from/pc/motor-pc.gz', engine);
+      if (!Directory(engine).existsSync()) {
+        await openVoicePack('$from/pc/motor-pc.gz', engine);
+      }
       await openVoicePack('$from/${voice.file.name}', at);
       final clock = Stopwatch()..start();
       final speaker = await PhoneSpeaker.open(engine: engine, voice: at);

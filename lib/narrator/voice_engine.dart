@@ -5,6 +5,7 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+// ignore: depend_on_referenced_packages
 import 'package:ffi/ffi.dart';
 
 import 'speech_sound.dart';
