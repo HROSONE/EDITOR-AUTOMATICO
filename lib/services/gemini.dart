@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'caption_words.dart';
 import 'edit_timeline.dart';
+import 'gemini_tts.dart';
 
 /// O que a pessoa escolheu sobre o Gemini: a chave dela e o que o app pode mandar
 /// para o Google. Fica só neste celular, numa pasta que o Android não copia para
@@ -87,6 +88,8 @@ class Gemini {
   static const _hearing = ['gemini-transcribe-1', 'gemini-3.5-transcribe'];
   /// Melhor modelo grátis disponível na API do Gemini primeiro, com reservas grátis.
   static const _seeing = ['gemini-helium', 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash'];
+  /// Modelos grátis de narração (Gemini 3.8 TTS) com vozes de estúdio.
+  static const _speaking = ['gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts'];
 
   /// Quantos quadros por segundo mostrar ao Gemini para enxergar o máximo possível
   /// sem estourar o limite da chave grátis. Até 2 minutos vai a 12 qps (1 quadro a
@@ -297,6 +300,105 @@ class Gemini {
 
   /// Responde a [question] no formato de [schema].
   Future<Object?> decide(String question, Map<String, Object?> schema) => _json([{'text': question}], schema);
+
+  /// Gera uma narração em WAV (24 kHz mono 16 bits) usando o Gemini 3.8 TTS.
+  /// O texto é lido exatamente como escrito; o tom vai separado em `speech_metadata.style`.
+  Future<Uint8List> speak(String text, {required String voice, String style = ''}) async {
+    final trimmedText = text.trim();
+    if (trimmedText.isEmpty) {
+      throw const GeminiProblem('Escreva o roteiro antes de gerar a narração.');
+    }
+    final trimmedStyle = style.trim();
+    final content = <String, Object?>{
+      'type': 'text',
+      'text': trimmedText,
+      if (trimmedStyle.isNotEmpty)
+        'annotations': [{'type': 'speech_metadata', 'style': trimmedStyle}],
+    };
+    for (final model in _speaking) {
+      final Map<String, dynamic> answer;
+      try {
+        answer = await _send('POST', 'interactions', {
+          'model': model,
+          'input': [{'type': 'user_input', 'content': [content]}],
+          'response_format': {'type': 'audio'},
+          'generation_config': {'speech_config': [{'voice': voice}]},
+        });
+      } on _Refused {
+        continue;
+      }
+      final audio = _extractAudio(answer);
+      if (audio != null && audio.isNotEmpty) return audio;
+      throw const GeminiProblem('O Gemini não devolveu o áudio da narração.');
+    }
+    throw const GeminiProblem('O Gemini não aceitou o pedido de narração.');
+  }
+
+  /// Lista vozes extras da biblioteca estendida do Gemini TTS para o idioma dado.
+  Future<List<TtsVoice>> listVoices({String languageCode = 'pt-BR'}) async {
+    try {
+      final encoded = Uri.encodeQueryComponent(languageCode);
+      final answer = await _send('GET', 'voices?language_code=$encoded&page_size=100', null);
+      final raw = answer['voices'];
+      if (raw is! List) return const [];
+      final voices = <TtsVoice>[];
+      for (final item in raw) {
+        if (item is! Map) continue;
+        final id = '${item['id'] ?? item['name'] ?? ''}'.trim();
+        if (id.isEmpty) continue;
+        final name = '${item['display_name'] ?? item['displayName'] ?? item['name'] ?? id}'.trim();
+        final description = '${item['description'] ?? ''}'.trim();
+        final traits = [
+          for (final field in ['gender', 'accent', 'pitch'])
+            if ('${item[field] ?? ''}'.trim().isNotEmpty) '${item[field]}'.trim(),
+        ].join(' • ');
+        voices.add(TtsVoice(
+          id: id,
+          name: name.isEmpty ? id : name,
+          trait: traits.isEmpty ? 'Biblioteca Gemini' : traits,
+          category: 'Biblioteca',
+          description: description,
+          fromLibrary: true,
+        ));
+      }
+      return voices;
+    } on _Refused {
+      return const [];
+    } on FormatException {
+      return const [];
+    }
+  }
+
+  static Uint8List? _extractAudio(Map<String, dynamic> answer) {
+    final steps = answer['steps'];
+    if (steps is List) {
+      for (final step in steps) {
+        if (step is! Map || step['type'] != 'model_output') continue;
+        final content = step['content'];
+        if (content is! List) continue;
+        for (final item in content) {
+          if (item is Map && item['type'] == 'audio' && item['data'] is String) {
+            final data = (item['data'] as String).trim();
+            if (data.isNotEmpty) return base64Decode(data);
+          }
+        }
+      }
+    }
+    final outputAudio = answer['output_audio'];
+    if (outputAudio is Map && outputAudio['data'] is String) {
+      final data = (outputAudio['data'] as String).trim();
+      if (data.isNotEmpty) return base64Decode(data);
+    }
+    final candidates = answer['candidates'];
+    if (candidates case [{'content': {'parts': final List<dynamic> parts}}, ...]) {
+      for (final part in parts) {
+        if (part case {'inlineData': {'data': final String data}} when data.trim().isNotEmpty) {
+          return base64Decode(data.trim());
+        }
+      }
+    }
+    return null;
+  }
 
   /// Mostra o [video] inteiro ao Gemini, em [fps] quadros por segundo (dividindo
   /// em janelas quando o vídeo é comprido), e devolve a resposta JSON de cada janela.

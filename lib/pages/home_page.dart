@@ -21,6 +21,7 @@ import 'narration_page.dart';
 import 'record_page.dart';
 import 'settings_page.dart';
 import 'video_editor_page.dart';
+import 'voice_page.dart';
 
 class EditorHomePage extends StatefulWidget {
   const EditorHomePage({super.key, this.picker = const PhonePicker(), this.tools,
@@ -34,6 +35,7 @@ class EditorHomePage extends StatefulWidget {
 }
 
 enum _Busy { none, video, audio }
+enum _AudioChoice { record, write, pick }
 
 class _EditorHomePageState extends State<EditorHomePage> {
   final _store = ProjectStore();
@@ -146,25 +148,36 @@ class _EditorHomePageState extends State<EditorHomePage> {
 
   Future<void> _createAudio() async {
     if (_busy != _Busy.none) return;
-    final record = await showModalBottomSheet<bool>(
+    final choice = await showModalBottomSheet<_AudioChoice>(
       context: context, backgroundColor: Palette.surface, showDragHandle: true, isScrollControlled: true,
       builder: (context) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
         ListTile(leading: const Icon(Icons.mic, color: Palette.red, size: 30), title: const Text('Gravar agora'),
           subtitle: const Text('Você fala, e depois o app corta as pausas e tira as frases repetidas.'),
-          onTap: () => Navigator.pop(context, true)),
+          onTap: () => Navigator.pop(context, _AudioChoice.record)),
+        ListTile(leading: const Icon(Icons.record_voice_over_outlined, color: Palette.blue, size: 30),
+          title: const Text('Escrever e o app fala'),
+          subtitle: const Text('Gera uma narração a partir do roteiro com 30+ vozes do Gemini.'),
+          onTap: () => Navigator.pop(context, _AudioChoice.write)),
         ListTile(leading: const Icon(Icons.graphic_eq, color: Palette.voice, size: 30), title: const Text('Escolher um áudio'),
           subtitle: const Text('Uma gravação que já está no celular.'),
-          onTap: () => Navigator.pop(context, false)),
+          onTap: () => Navigator.pop(context, _AudioChoice.pick)),
         const SizedBox(height: 12),
       ])));
-    if (record == null || !mounted) return;
+    if (choice == null || !mounted) return;
     setState(() { _busy = _Busy.audio; _error = null; });
     try {
-      if (record) {
+      if (choice == _AudioChoice.record) {
         final recorded = await recordVoice(context, _tools, microphone: widget.microphone);
         if (recorded == null) return;
         final project = await _keepAudio(File(recorded.file.path), recorded.file.name, 'm4a');
         await recorded.take.discard();
+        if (mounted) await _open(project);
+        return;
+      }
+      if (choice == _AudioChoice.write) {
+        final written = await writeNarration(context);
+        if (written == null) return;
+        final project = await _keepAudio(File(written.path), written.name, 'wav');
         if (mounted) await _open(project);
         return;
       }
@@ -316,7 +329,7 @@ class _EditorHomePageState extends State<EditorHomePage> {
             busy: _busy == _Busy.video, onTap: _busy == _Busy.none ? _createVideo : null)),
           const SizedBox(width: 12),
           Expanded(child: _Square(icon: Icons.graphic_eq, title: 'Só áudio',
-            text: 'Grave ou escolha uma narração', color: Palette.paper, ink: Palette.navy,
+            text: 'Grave, escolha ou escreva o roteiro', color: Palette.paper, ink: Palette.navy,
             busy: _busy == _Busy.audio, onTap: _busy == _Busy.none ? _createAudio : null)),
         ]),
         const SizedBox(height: 12),

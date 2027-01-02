@@ -1,1 +1,1 @@
-Ao exportar, o vídeo pronto agora é salvo automaticamente na Galeria do celular (em Movies/Editor Automático), sem precisar compartilhar para guardar.
+Novo gerador de narração de roteiro grátis com 30 vozes de estúdio do Gemini (e biblioteca extra em português), filtro por categoria, busca por nome e escolha de estilo de fala (Natural, Animado, Calmo, Sério, Suspense, Sussurro, Épico ou tom personalizado).
